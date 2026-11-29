@@ -30,23 +30,52 @@ public class CoreLexiconManager
     }
   }
 
-  private static CoreLexiconManager _instance;
+  private static volatile CoreLexiconManager _instance;
+  private static final int MAX_LEN_BUCKET = 32;
 
-  public static synchronized CoreLexiconManager instance(Context context)
+  private static final Comparator<WordEntry> WORD_COMPARATOR = new Comparator<WordEntry>()
   {
-    if (_instance == null)
+    @Override
+    public int compare(WordEntry a, WordEntry b)
     {
-      _instance = new CoreLexiconManager(context != null ? context.getApplicationContext() : null);
+      return a.word.compareToIgnoreCase(b.word);
     }
-    else if (!_instance._loadedFromResources && context != null)
+  };
+
+  private static final Comparator<Candidate> FREQ_DESC_COMPARATOR = new Comparator<Candidate>()
+  {
+    @Override
+    public int compare(Candidate a, Candidate b)
     {
-      _instance.reloadWithContext(context.getApplicationContext());
+      return Integer.compare(b.frequency, a.frequency);
     }
-    return _instance;
+  };
+
+  public static CoreLexiconManager instance(Context context)
+  {
+    CoreLexiconManager cur = _instance;
+    if (cur != null && (cur._loadedFromResources || context == null))
+    {
+      return cur;
+    }
+    synchronized (CoreLexiconManager.class)
+    {
+      if (_instance == null)
+      {
+        _instance = new CoreLexiconManager(context != null ? context.getApplicationContext() : null);
+      }
+      else if (!_instance._loadedFromResources && context != null)
+      {
+        _instance.reloadWithContext(context.getApplicationContext());
+      }
+      return _instance;
+    }
   }
 
   private final List<WordEntry> _englishWords = new ArrayList<>();
   private final List<WordEntry> _bengaliWords = new ArrayList<>();
+  private volatile List<List<WordEntry>> _englishByLen = Collections.emptyList();
+  private volatile List<List<WordEntry>> _bengaliByLen = Collections.emptyList();
   private volatile boolean _isLoaded = false;
   private volatile boolean _loadedFromResources = false;
 
@@ -81,6 +110,8 @@ public class CoreLexiconManager
         _englishWords.addAll(enTmp);
         _bengaliWords.clear();
         _bengaliWords.addAll(bnTmp);
+        _englishByLen = buildLengthBuckets(_englishWords);
+        _bengaliByLen = buildLengthBuckets(_bengaliWords);
         _loadedFromResources = true;
         _isLoaded = true;
       }
@@ -107,6 +138,8 @@ public class CoreLexiconManager
 
       sortLexicon(_englishWords);
       sortLexicon(_bengaliWords);
+      _englishByLen = buildLengthBuckets(_englishWords);
+      _bengaliByLen = buildLengthBuckets(_bengaliWords);
       _loadedFromResources = true;
       _isLoaded = true;
     }
@@ -148,14 +181,23 @@ public class CoreLexiconManager
 
   private void sortLexicon(List<WordEntry> list)
   {
-    Collections.sort(list, new Comparator<WordEntry>()
+    Collections.sort(list, WORD_COMPARATOR);
+  }
+
+  private static List<List<WordEntry>> buildLengthBuckets(List<WordEntry> words)
+  {
+    List<List<WordEntry>> buckets = new ArrayList<>(MAX_LEN_BUCKET + 1);
+    for (int i = 0; i <= MAX_LEN_BUCKET; i++)
     {
-      @Override
-      public int compare(WordEntry a, WordEntry b)
-      {
-        return a.word.compareToIgnoreCase(b.word);
-      }
-    });
+      buckets.add(new ArrayList<WordEntry>());
+    }
+    for (int i = 0, n = words.size(); i < n; i++)
+    {
+      WordEntry e = words.get(i);
+      int bucketIdx = Math.min(e.word.length(), MAX_LEN_BUCKET);
+      buckets.get(bucketIdx).add(e);
+    }
+    return buckets;
   }
 
   private void loadEmbeddedFallback()
@@ -198,6 +240,8 @@ public class CoreLexiconManager
 
     sortLexicon(_englishWords);
     sortLexicon(_bengaliWords);
+    _englishByLen = buildLengthBuckets(_englishWords);
+    _bengaliByLen = buildLengthBuckets(_bengaliWords);
     _isLoaded = true;
   }
 
@@ -218,14 +262,7 @@ public class CoreLexiconManager
     if (list.isEmpty()) return Collections.emptyList();
 
     int len = list.size();
-    int idx = Collections.binarySearch(list, new WordEntry(cleanPrefix, 0), new Comparator<WordEntry>()
-    {
-      @Override
-      public int compare(WordEntry a, WordEntry b)
-      {
-        return a.word.compareToIgnoreCase(b.word);
-      }
-    });
+    int idx = Collections.binarySearch(list, new WordEntry(cleanPrefix, 0), WORD_COMPARATOR);
 
     if (idx < 0)
     {
@@ -250,14 +287,7 @@ public class CoreLexiconManager
     }
 
     // Sort matching prefix results by frequency descending
-    Collections.sort(matches, new Comparator<Candidate>()
-    {
-      @Override
-      public int compare(Candidate a, Candidate b)
-      {
-        return Integer.compare(b.frequency, a.frequency);
-      }
-    });
+    Collections.sort(matches, FREQ_DESC_COMPARATOR);
 
     if (matches.size() > maxResults)
     {
@@ -279,36 +309,35 @@ public class CoreLexiconManager
     String clean = word.trim().toLowerCase(Locale.ROOT);
     int cleanLen = clean.length();
     boolean isBengali = BanglishEngine.isBengaliScript(clean);
-    List<WordEntry> list = isBengali ? _bengaliWords : _englishWords;
+    List<List<WordEntry>> buckets = isBengali ? _bengaliByLen : _englishByLen;
 
     List<Candidate> typos = new ArrayList<>();
-    for (int idx = 0, size = list.size(); idx < size; idx++)
+    if (buckets != null && !buckets.isEmpty())
     {
-      WordEntry entry = list.get(idx);
-      String dictWord = entry.word;
-      int dictLen = dictWord.length();
-      // Fast length filter before any character comparisons (zero allocations)
-      if (Math.abs(dictLen - cleanLen) > 1)
+      int minB = Math.max(1, Math.min(cleanLen - 1, MAX_LEN_BUCKET));
+      int maxB = Math.min(cleanLen + 1, MAX_LEN_BUCKET);
+      for (int b = minB; b <= maxB; b++)
       {
-        continue;
-      }
-
-      int dist = computeLevenshteinDistance1CaseInsensitive(clean, dictWord);
-      if (dist == 1)
-      {
-        float ratio = (float) Math.min(cleanLen, dictLen) / (float) Math.max(cleanLen, dictLen);
-        typos.add(new Candidate(dictWord, Candidate.Source.TYPO_CORRECTION, entry.frequency, 1, ratio));
+        List<WordEntry> bucket = buckets.get(b);
+        for (int idx = 0, size = bucket.size(); idx < size; idx++)
+        {
+          WordEntry entry = bucket.get(idx);
+          String dictWord = entry.word;
+          int dictLen = dictWord.length();
+          if (Math.abs(dictLen - cleanLen) > 1) continue;
+          int dist = computeLevenshteinDistance1CaseInsensitive(clean, dictWord);
+          if (dist == 1)
+          {
+            float ratio = (float) Math.min(cleanLen, dictLen) / (float) Math.max(cleanLen, dictLen);
+            typos.add(new Candidate(dictWord, Candidate.Source.TYPO_CORRECTION, entry.frequency, 1, ratio));
+          }
+        }
       }
     }
 
-    Collections.sort(typos, new Comparator<Candidate>()
-    {
-      @Override
-      public int compare(Candidate a, Candidate b)
-      {
-        return Integer.compare(b.frequency, a.frequency);
-      }
-    });
+    if (typos.isEmpty()) return Collections.emptyList();
+
+    Collections.sort(typos, FREQ_DESC_COMPARATOR);
 
     if (typos.size() > maxResults)
     {
@@ -327,17 +356,7 @@ public class CoreLexiconManager
     boolean isBengali = BanglishEngine.isBengaliScript(clean);
     List<WordEntry> list = isBengali ? _bengaliWords : _englishWords;
 
-    int idx = Collections.binarySearch(list, new WordEntry(clean, 0), new Comparator<WordEntry>()
-    {
-      @Override
-      public int compare(WordEntry a, WordEntry b)
-      {
-        return a.word.compareToIgnoreCase(b.word);
-      }
-    });
-
-    if (idx >= 0) return true;
-    return false;
+    return Collections.binarySearch(list, new WordEntry(clean, 0), WORD_COMPARATOR) >= 0;
   }
 
   /**

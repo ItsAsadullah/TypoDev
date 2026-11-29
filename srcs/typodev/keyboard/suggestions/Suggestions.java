@@ -497,38 +497,39 @@ public final class Suggestions
       String rawWord = word;
       verbatim_word = rawWord;
 
-      CharSequence calcBeforeSeq = null;
-      if (_callback != null)
-      {
-        try
-        {
-          calcBeforeSeq = _callback.getTextBeforeCursor(120, 0);
-        }
-        catch (Throwable ignored) {}
-      }
-      String calcBeforeStr = (calcBeforeSeq != null) ? calcBeforeSeq.toString() : "";
-      String effectiveCalcText;
-      if (calcBeforeStr.isEmpty())
-      {
-        effectiveCalcText = (rawWord != null) ? rawWord : "";
-      }
-      else if (rawWord == null || rawWord.isEmpty() || calcBeforeStr.endsWith(rawWord))
-      {
-        effectiveCalcText = calcBeforeStr;
-      }
-      else
-      {
-        effectiveCalcText = calcBeforeStr + rawWord;
-      }
-
       Cdict dict = _config.current_dictionary;
       boolean first_char_upper = (word != null && !word.isEmpty() && Character.isUpperCase(word.charAt(0)));
       String subWord = apply_substitutions(word);
       boolean bengaliMode = isBengaliMode() || containsBengaliChar(rawWord);
       boolean isAvroBanglish = isAvroMode() && BanglishEngine.isLatinOnly(rawWord) && rawWord != null && !rawWord.isEmpty();
 
+      String calcBeforeStr = "";
+      String effectiveCalcText = (rawWord != null) ? rawWord : "";
       if (!isAvroBanglish)
       {
+        CharSequence calcBeforeSeq = null;
+        if (_callback != null)
+        {
+          try
+          {
+            calcBeforeSeq = _callback.getTextBeforeCursor(120, 0);
+          }
+          catch (Throwable ignored) {}
+        }
+        calcBeforeStr = (calcBeforeSeq != null) ? calcBeforeSeq.toString() : "";
+        if (calcBeforeStr.isEmpty())
+        {
+          effectiveCalcText = (rawWord != null) ? rawWord : "";
+        }
+        else if (rawWord == null || rawWord.isEmpty() || calcBeforeStr.endsWith(rawWord))
+        {
+          effectiveCalcText = calcBeforeStr;
+        }
+        else
+        {
+          effectiveCalcText = calcBeforeStr + rawWord;
+        }
+
         NumericCalculator.InlineResult calcResult = NumericCalculator.evaluateInline(effectiveCalcText);
         if (calcResult != null)
         {

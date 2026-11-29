@@ -16,7 +16,7 @@ public class BanglishEngine {
      * Eliminates redundant re-computation when user deletes/re-types same characters.
      * Capacity = 12: covers typical burst re-typing and autocorrect undo patterns.
      */
-    private static final int CACHE_CAPACITY = 12;
+    private static final int CACHE_CAPACITY = 128;
     private final Map<String, List<Candidate>> mResultCache =
         new LinkedHashMap<String, List<Candidate>>(CACHE_CAPACITY, 0.75f, true) {
             @Override
@@ -137,9 +137,14 @@ public class BanglishEngine {
             variants.add(lower.replace("sth", "st"));
             variants.add(lower.replace("sth", "t"));
         }
-        if (lower.endsWith("sto") || lower.endsWith("to")) {
-            variants.add(lower.replaceAll("(s?to)$", "two"));
-            variants.add(lower.replaceAll("(s?to)$", "tto"));
+        if (lower.endsWith("sto")) {
+            String stem = lower.substring(0, lower.length() - 3);
+            variants.add(stem + "two");
+            variants.add(stem + "tto");
+        } else if (lower.endsWith("to")) {
+            String stem = lower.substring(0, lower.length() - 2);
+            variants.add(stem + "two");
+            variants.add(stem + "tto");
         }
 
         // 3. 'badhi' <-> 'byadhi'
@@ -328,12 +333,14 @@ public class BanglishEngine {
         // (3-char words: results already solid via lexicon; 1-2 chars: single-letter handled above)
         // Running on every keystroke for short words causes false positives and wastes ~35 lookups/word.
         if (lower.length() >= 4) {
-            for (int i = 0; i < lower.length(); i++) {
-                char ch = lower.charAt(i);
+            char[] buf = lower.toCharArray();
+            for (int i = 0; i < buf.length; i++) {
+                char ch = buf[i];
                 char[] neighbors = QWERTY_NEIGHBORS.get(ch);
                 if (neighbors != null) {
                     for (char n : neighbors) {
-                        String typoVar = lower.substring(0, i) + n + lower.substring(i + 1);
+                        buf[i] = n;
+                        String typoVar = new String(buf);
                         String[] typoHits = lex.getCandidates(typoVar);
                         if (typoHits != null && typoHits.length > 0) {
                             for (String th : typoHits) {
@@ -341,6 +348,7 @@ public class BanglishEngine {
                             }
                         }
                     }
+                    buf[i] = ch;
                 }
             }
         }

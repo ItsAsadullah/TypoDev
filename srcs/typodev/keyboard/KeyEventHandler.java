@@ -71,9 +71,7 @@ public final class KeyEventHandler
       conf.editor_config.should_move_cursor_force_fallback;
     _space_bar_auto_complete = conf.space_bar_auto_complete;
     _last_action = null;
-    last_replaced_word = null;
-    last_replacement_word = null;
-    last_replacement_word_len = 0;
+    clearLastReplacement();
   }
 
   public void finished()
@@ -96,9 +94,7 @@ public final class KeyEventHandler
     _typedword.finished();
     _suggestions.finished();
     _last_action = null;
-    last_replaced_word = null;
-    last_replacement_word = null;
-    last_replacement_word_len = 0;
+    clearLastReplacement();
   }
 
   public void refresh_config(Config conf)
@@ -109,14 +105,16 @@ public final class KeyEventHandler
 
   public boolean isAvroActive()
   {
-    if (_recv.isSlashCommandTokenActive()) return false;
     if (_config != null && _config.editor_config != null
         && (_config.editor_config.is_password || _config.editor_config.should_move_cursor_force_fallback))
     {
       return false;
     }
-    return (_config != null && _config.is_avro_mode)
+    boolean avroEnabled = (_config != null && _config.is_avro_mode)
         || (_suggestions != null && _suggestions.isAvroMode());
+    if (!avroEnabled) return false;
+    if (isAvroComposingActive()) return true;
+    return !_recv.isSlashCommandTokenActive();
   }
 
   private boolean canLearnFromEditor() {
@@ -312,6 +310,20 @@ public final class KeyEventHandler
   @Override
   public void suggestion_entered(String text)
   {
+    // Explicit user taps on the suggestion bar must NOT be reverted as a whole
+    // word when the user presses Backspace to edit/correct the chosen word.
+    enter_suggestion(text, false);
+  }
+
+  private void clearLastReplacement()
+  {
+    last_replaced_word = null;
+    last_replacement_word = null;
+    last_replacement_word_len = 0;
+  }
+
+  private void enter_suggestion(String text, boolean allowUndoOnBackspace)
+  {
     if (text == null) return;
     boolean isMagic = text.startsWith("🪄 ");
     String effectiveText = isMagic ? text.substring(3).trim() : text;
@@ -349,11 +361,10 @@ public final class KeyEventHandler
       _pendingAvroComposingEcho = false;
       _expectedAvroCursorDelta = 0;
       _typedword.reset_after_composing(text.trim());
-      last_replaced_word = !composedLatin.isEmpty() ? composedLatin : null;
-      last_replacement_word = text.trim();
-      last_replacement_word_len = (text + " ").length();
-      _next_last_action = LastAction.SUGGESTION_ENTERED;
-      _last_action = LastAction.SUGGESTION_ENTERED;
+      clearLastReplacement();
+      _next_last_action = LastAction.OTHER;
+      _last_action = LastAction.OTHER;
+      _recv.onOrdinaryTextTyped(text + " ");
 
       String clean = text.trim();
       if (canLearnFromEditor() && _suggestions != null && _suggestions.getContext() != null)
@@ -407,14 +418,19 @@ public final class KeyEventHandler
 
     boolean isCalc = (_suggestions != null && _suggestions.isCalculatorSuggestion(effectiveText));
     String calcMatched = isCalc ? _suggestions.getCalculatorMatchedText() : null;
-    if (conn != null)
+    boolean isAlg = (_suggestions != null && _suggestions.isAlgebraSuggestion(effectiveText));
+    String algMatched = isAlg ? _suggestions.getAlgebraMatchedText() : null;
+    boolean maybeMath = isCalc || isAlg || looksLikeMathCandidate(effectiveText);
+    String cachedBeforeStr = null;
+    if (maybeMath && conn != null)
     {
       try
       {
         CharSequence beforeSeq = conn.getTextBeforeCursor(120, 0);
         if (beforeSeq != null)
         {
-          NumericCalculator.InlineResult inlineRes = NumericCalculator.evaluateInline(beforeSeq.toString());
+          cachedBeforeStr = beforeSeq.toString();
+          NumericCalculator.InlineResult inlineRes = NumericCalculator.evaluateInline(cachedBeforeStr);
           if (inlineRes != null && (effectiveText.equals(inlineRes.result)
               || effectiveText.equals(inlineRes.equation)
               || effectiveText.equals(NumericCalculator.toBengaliDigits(inlineRes.result))
@@ -431,12 +447,13 @@ public final class KeyEventHandler
     if (isCalc && calcMatched != null)
     {
       int calcRemoveBefore = Math.max(0, calcMatched.length());
-      replace_surrounding_text(calcRemoveBefore, 0, effectiveText);
+      replace_surrounding_text(calcRemoveBefore, 0, effectiveText, false);
       last_replaced_word = (calcRemoveBefore > 0) ? calcMatched : "";
       last_replacement_word = effectiveText;
       last_replacement_word_len = effectiveText.length();
       _next_last_action = LastAction.SUGGESTION_ENTERED;
       _last_action = LastAction.SUGGESTION_ENTERED;
+      _recv.invalidateSlashCommandCache();
       if (_suggestions != null)
       {
         _suggestions.clear();
@@ -445,21 +462,15 @@ public final class KeyEventHandler
       return;
     }
 
-    boolean isAlg = (_suggestions != null && _suggestions.isAlgebraSuggestion(effectiveText));
-    String algMatched = isAlg ? _suggestions.getAlgebraMatchedText() : null;
-    if (conn != null)
+    if (maybeMath && cachedBeforeStr != null)
     {
       try
       {
-        CharSequence beforeSeq = conn.getTextBeforeCursor(120, 0);
-        if (beforeSeq != null)
+        AlgebraFormulaEngine.AlgebraResult inlineAlg = AlgebraFormulaEngine.evaluateInline(cachedBeforeStr);
+        if (inlineAlg != null && (effectiveText.equals(inlineAlg.expansion) || effectiveText.equals(inlineAlg.equation)))
         {
-          AlgebraFormulaEngine.AlgebraResult inlineAlg = AlgebraFormulaEngine.evaluateInline(beforeSeq.toString());
-          if (inlineAlg != null && (effectiveText.equals(inlineAlg.expansion) || effectiveText.equals(inlineAlg.equation)))
-          {
-            isAlg = true;
-            algMatched = inlineAlg.matchedText;
-          }
+          isAlg = true;
+          algMatched = inlineAlg.matchedText;
         }
       }
       catch (Throwable ignored) {}
@@ -468,12 +479,13 @@ public final class KeyEventHandler
     if (isAlg && algMatched != null)
     {
       int algRemoveBefore = Math.max(0, algMatched.length());
-      replace_surrounding_text(algRemoveBefore, 0, effectiveText);
+      replace_surrounding_text(algRemoveBefore, 0, effectiveText, false);
       last_replaced_word = (algRemoveBefore > 0) ? algMatched : "";
       last_replacement_word = effectiveText;
       last_replacement_word_len = effectiveText.length();
       _next_last_action = LastAction.SUGGESTION_ENTERED;
       _last_action = LastAction.SUGGESTION_ENTERED;
+      _recv.invalidateSlashCommandCache();
       if (_suggestions != null)
       {
         _suggestions.clear();
@@ -544,12 +556,22 @@ public final class KeyEventHandler
       }
     }
 
-    replace_surrounding_text(removeBefore, -cur_rel, textToInsert);
-    last_replaced_word = (removeBefore > 0) ? old : "";
-    last_replacement_word = effectiveText.trim();
-    last_replacement_word_len = textToInsert.length();
-    _next_last_action = LastAction.SUGGESTION_ENTERED;
-    _last_action = LastAction.SUGGESTION_ENTERED;
+    replace_surrounding_text(removeBefore, -cur_rel, textToInsert, false);
+    if (allowUndoOnBackspace)
+    {
+      last_replaced_word = (removeBefore > 0) ? old : "";
+      last_replacement_word = effectiveText.trim();
+      last_replacement_word_len = textToInsert.length();
+      _next_last_action = LastAction.SUGGESTION_ENTERED;
+      _last_action = LastAction.SUGGESTION_ENTERED;
+    }
+    else
+    {
+      clearLastReplacement();
+      _next_last_action = LastAction.OTHER;
+      _last_action = LastAction.OTHER;
+    }
+    _recv.onOrdinaryTextTyped(textToInsert);
 
     String clean = effectiveText.trim();
     if (canLearnFromEditor() && _suggestions != null && _suggestions.getContext() != null)
@@ -605,6 +627,22 @@ public final class KeyEventHandler
     }
   }
 
+  private static boolean looksLikeMathCandidate(String s)
+  {
+    if (s == null || s.isEmpty()) return false;
+    for (int i = 0; i < s.length(); i++)
+    {
+      char c = s.charAt(i);
+      if ((c >= '0' && c <= '9') || (c >= '\u09E6' && c <= '\u09EF')
+          || c == '=' || c == '+' || c == '-' || c == '\u2212'
+          || c == '\u00B2' || c == '\u00B3' || c == '(' || c == ')')
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @Override
   public void paste_from_clipboard_pane(String content)
   {
@@ -614,6 +652,7 @@ public final class KeyEventHandler
     if (conn == null) return;
     _autocap.typed(content);
     conn.commitText(content, 1);
+    _recv.invalidateSlashCommandCache();
     _typedword.typed(content);
   }
 
@@ -719,6 +758,7 @@ public final class KeyEventHandler
           KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE));
     if (eventAction == KeyEvent.ACTION_UP)
     {
+      _recv.invalidateSlashCommandCache();
       _autocap.event_sent(eventCode, metaState);
       _typedword.event_sent(eventCode, metaState);
     }
@@ -823,6 +863,7 @@ public final class KeyEventHandler
       _lastAvroComposingUpdateMs = System.currentTimeMillis();
       _autocap.typed(avroInput);
       conn.setComposingText(_avroCurrentBangla, 1);
+      _recv.onOrdinaryTextTyped(_avroCurrentBangla);
       return;
     }
 
@@ -842,6 +883,7 @@ public final class KeyEventHandler
           String combined = "\u09BE".equals(text) ? "\u09CB" : "\u09CC";
           _autocap.typed(combined);
           replace_surrounding_text(1, 0, combined);
+          _recv.onOrdinaryTextTyped(combined);
           return;
         }
       }
@@ -850,11 +892,18 @@ public final class KeyEventHandler
 
     _autocap.typed(text);
     conn.commitText(text, 1);
+    _recv.onOrdinaryTextTyped(text);
     _typedword.typed(text);
   }
 
   void replace_surrounding_text(int remove_before, int remove_after,
       String new_text)
+  {
+    replace_surrounding_text(remove_before, remove_after, new_text, true);
+  }
+
+  void replace_surrounding_text(int remove_before, int remove_after,
+      String new_text, boolean notifyCallback)
   {
     InputConnection conn = _recv.getCurrentInputConnection();
     if (conn == null)
@@ -864,9 +913,7 @@ public final class KeyEventHandler
     conn.beginBatchEdit();
     conn.deleteSurroundingText(remove_before, remove_after);
     conn.commitText(new_text != null ? new_text : "", 1);
-    _typedword.remove_surrounding_text(remove_before, remove_after);
-    if (new_text != null)
-      _typedword.typed(new_text);
+    _typedword.replace_surrounding_text(remove_before, remove_after, new_text, notifyCallback);
     conn.endBatchEdit();
   }
 
@@ -876,6 +923,7 @@ public final class KeyEventHandler
     InputConnection conn = _recv.getCurrentInputConnection();
     if (conn == null)
       return;
+    _recv.invalidateSlashCommandCache();
     conn.performContextMenuAction(id);
   }
 
@@ -949,6 +997,7 @@ public final class KeyEventHandler
   /** [r] might be negative, in which case the direction is reversed. */
   void handle_slider(KeyValue.Slider s, int r, boolean key_down)
   {
+    _recv.invalidateSlashCommandCache();
     if (isAvroComposingActive())
     {
       commitAvroComposing();
@@ -1216,20 +1265,8 @@ public final class KeyEventHandler
       _expectedAvroCursorDelta = 0;
       _autocap.typed(" ");
       _typedword.reset_after_composing(wordToCommit.trim());
-      if (!composedLatin.isEmpty() && !composedLatin.equals(wordToCommit))
-      {
-        last_replaced_word = composedLatin;
-        last_replacement_word = wordToCommit.trim();
-        last_replacement_word_len = (wordToCommit + " ").length();
-        _next_last_action = LastAction.SUGGESTION_ENTERED;
-        _last_action = LastAction.SUGGESTION_ENTERED;
-      }
-      else
-      {
-        last_replaced_word = null;
-        last_replacement_word = null;
-        last_replacement_word_len = 0;
-      }
+      clearLastReplacement();
+      _recv.onOrdinaryTextTyped(wordToCommit + " ");
 
       if (canLearnFromEditor() && _suggestions != null && _suggestions.getContext() != null)
       {
@@ -1264,13 +1301,20 @@ public final class KeyEventHandler
       String cand = isAvroBengali 
           ? (_suggestions.getTopBanglaCandidate() != null ? _suggestions.getTopBanglaCandidate() : _suggestions.suggestions[0])
           : _suggestions.suggestions[0];
-      suggestion_entered(cand);
+      enter_suggestion(cand, !isAvroBengali);
     }
     else
     {
       String currentWord = _typedword.get();
       int relCursor = _typedword.cursor_relative();
-      send_text(" ");
+      InputConnection conn = _recv.getCurrentInputConnection();
+      if (conn != null)
+      {
+        _autocap.typed(" ");
+        conn.commitText(" ", 1);
+        _recv.onOrdinaryTextTyped(" ");
+        _typedword.replace_surrounding_text(0, 0, " ", false);
+      }
       if (relCursor == 0 && currentWord != null && !currentWord.trim().isEmpty())
       {
         String clean = currentWord.trim();
@@ -1279,7 +1323,6 @@ public final class KeyEventHandler
           typodev.keyboard.suggestions.UserVocabularyStore.instance(_suggestions.getContext()).learnWord(clean);
         }
       }
-      InputConnection conn = _recv.getCurrentInputConnection();
       CharSequence textBefore = null;
       if (conn != null)
       {
@@ -1292,6 +1335,10 @@ public final class KeyEventHandler
       else if (_suggestions != null && currentWord != null && !currentWord.trim().isEmpty())
       {
         _suggestions.predict_next_words(currentWord.trim());
+      }
+      else if (_suggestions != null)
+      {
+        _suggestions.currently_typed_word(_typedword.get());
       }
     }
   }
@@ -1315,6 +1362,7 @@ public final class KeyEventHandler
         }
         _avroCurrentBangla = "";
         _typedword.reset_after_composing(null);
+        _recv.invalidateSlashCommandCache();
         if (_suggestions != null)
         {
           _suggestions.clear();
@@ -1363,9 +1411,8 @@ public final class KeyEventHandler
         }
       }
       replace_surrounding_text(last_replacement_word_len, 0, last_replaced_word);
-      last_replaced_word = null;
-      last_replacement_word = null;
-      last_replacement_word_len = 0;
+      _recv.invalidateSlashCommandCache();
+      clearLastReplacement();
       _last_action = LastAction.OTHER;
     }
     else
@@ -1378,6 +1425,8 @@ public final class KeyEventHandler
   {
     default boolean isSlashCommandTokenActive() { return false; }
     default boolean runSlashCommand() { return false; }
+    default void onOrdinaryTextTyped(String text) {}
+    default void invalidateSlashCommandCache() {}
     default void showMathSolver(String mathProblem) {}
     public void handle_event_key(KeyValue.Event ev);
     public void set_shift_state(boolean state, boolean lock);

@@ -35,6 +35,10 @@ public final class CurrentlyTypedWord
   /** The cursor position within the current word relative to the end of the
       word in chars. Equal to [0] when the cursor is at the end of the word. */
   int _w_cursor;
+  /** Tracks the starting cursor of an active fast-typing burst so stale
+      in-flight [onUpdateSelection] echoes do not trigger synchronous IPCs. */
+  private int _pending_typed_start = -1;
+  private long _last_typed_ms = 0L;
 
   public CurrentlyTypedWord(Handler h, Callback cb)
   {
@@ -76,6 +80,8 @@ public final class CurrentlyTypedWord
     _has_selection = e.initial_sel_start != e.initial_sel_end;
     _cursor = e.initial_sel_start;
     _w_cursor = 0;
+    _pending_typed_start = -1;
+    _last_typed_ms = 0L;
     if (!_has_selection)
     {
       set_current_word(e.initial_text_before_cursor);
@@ -90,7 +96,9 @@ public final class CurrentlyTypedWord
     if (!_enabled)
       return;
     _has_selection = false;
+    mark_typing_burst_start();
     type_chars(s);
+    _last_typed_ms = System.currentTimeMillis();
     callback();
   }
 
@@ -105,14 +113,27 @@ public final class CurrentlyTypedWord
     _last_completed_word = "";
     _has_selection = false;
     _w_cursor = 0;
+    _pending_typed_start = -1;
+    _last_typed_ms = 0L;
   }
 
   public void reset_after_composing(String lastCompletedWord)
   {
     _w.setLength(0);
     _w_cursor = 0;
+    _pending_typed_start = -1;
+    _last_typed_ms = 0L;
     if (lastCompletedWord != null && !lastCompletedWord.isEmpty())
       _last_completed_word = lastCompletedWord;
+  }
+
+  private void mark_typing_burst_start()
+  {
+    long now = System.currentTimeMillis();
+    if (_pending_typed_start < 0 || (now - _last_typed_ms) >= 400L)
+    {
+      _pending_typed_start = _cursor;
+    }
   }
 
   public void selection_updated(int oldSelStart, int newSelStart, int newSelEnd)
@@ -124,14 +145,40 @@ public final class CurrentlyTypedWord
     boolean new_has_sel = newSelStart != newSelEnd;
     if (new_has_sel || _has_selection) // Selection was on or is now on.
     {
+      _pending_typed_start = -1;
       _cursor = newSelStart;
       _has_selection = new_has_sel;
       refresh_current_word();
     }
-    else if (newSelStart != _cursor)
+    else if (newSelStart == _cursor)
+    {
+      _pending_typed_start = -1;
+      if (_refresh_pending && _handler != null)
+      {
+        _refresh_pending = false;
+        _handler.removeCallbacks(delayed_refresh_run);
+      }
+    }
+    else
     {
       if (_ic != null)
       {
+        long now = System.currentTimeMillis();
+        boolean isStaleTypingEcho = _pending_typed_start >= 0
+            && oldSelStart >= 0
+            && newSelStart > oldSelStart
+            && newSelStart >= _pending_typed_start
+            && newSelStart < _cursor
+            && (now - _last_typed_ms) < 400L;
+        if (isStaleTypingEcho)
+        {
+          // Stale intermediate echo from an earlier keystroke in a fast burst.
+          // Schedule a fallback refresh in case the editor rejected characters.
+          if (_handler != null)
+            delayed_refresh(120);
+          return;
+        }
+        _pending_typed_start = -1;
         _cursor = newSelStart;
         refresh_current_word();
       }
@@ -166,8 +213,17 @@ public final class CurrentlyTypedWord
 
   public void remove_surrounding_text(int remove_before, int remove_after)
   {
+    replace_surrounding_text(remove_before, remove_after, null, true);
+  }
+
+  /** Atomically remove surrounding text and insert [new_text], firing at most
+      one callback when [notifyCallback] is true. */
+  public void replace_surrounding_text(int remove_before, int remove_after,
+      String new_text, boolean notifyCallback)
+  {
     if (!_enabled)
       return;
+    _has_selection = false;
     remove_before = Math.max(0, remove_before);
     remove_after = Math.max(0, remove_after);
     int len = _w.length();
@@ -180,7 +236,17 @@ public final class CurrentlyTypedWord
     }
     _cursor = Math.max(0, _cursor - remove_before);
     _w_cursor = start - _w.length();
-    callback();
+    _pending_typed_start = -1;
+    if (new_text != null && !new_text.isEmpty())
+    {
+      mark_typing_burst_start();
+      type_chars(new_text);
+      _last_typed_ms = System.currentTimeMillis();
+    }
+    if (notifyCallback)
+    {
+      callback();
+    }
   }
 
   void callback()
@@ -311,10 +377,15 @@ public final class CurrentlyTypedWord
       [refresh_current_word]. */
   void delayed_refresh()
   {
-    if (_refresh_pending)
+    delayed_refresh(50);
+  }
+
+  void delayed_refresh(long delayMs)
+  {
+    if (_refresh_pending || _handler == null)
       return;
     _refresh_pending = true;
-    _handler.postDelayed(delayed_refresh_run, 50);
+    _handler.postDelayed(delayed_refresh_run, delayMs);
   }
 
   Runnable delayed_refresh_run = new Runnable()

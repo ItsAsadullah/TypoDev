@@ -169,6 +169,22 @@ public class Keyboard2View extends View
 
   private KeyPreviewPopup _keyPreviewPopup;
   private KeyboardData.Key _lastPreviewKey = null;
+  private String _cachedLayoutDisplayName = "Space";
+
+  // Per-frame cached draw state to avoid 300+ SharedPreferences/Resource lookups in onDraw().
+  private float _drawDensity = 1f;
+  private boolean _drawIsCustom = false;
+  private float _drawOuterRadius = 0f;
+  private int _drawLockedTextColor;
+  private int _drawActivatedTextColor;
+  private int _drawKeyPressedTextColor;
+  private int _drawSubLabelColor;
+  private int _drawShiftTextColor;
+  private int _drawCtrlTextColor;
+  private int _drawEnterTextColor;
+  private int _drawBackspaceTextColor;
+  private int _drawActionLabelColor;
+  private int _drawLabelColor;
 
   private static RectF _tmpRect = new RectF();
 
@@ -237,6 +253,7 @@ public class Keyboard2View extends View
   public void setKeyboard(KeyboardData kw)
   {
     _keyboard = kw;
+    _cachedLayoutDisplayName = getLayoutDisplayName(kw);
     _shift_key = _keyboard.findKeyWithValue(KeyValue.SHIFT);
     _compose_key = _keyboard.findKeyWithValue(KeyValue.COMPOSE);
     if (!isPreviewMode()) KeyModifier.set_modmap(_keyboard.modmap);
@@ -385,7 +402,7 @@ public class Keyboard2View extends View
     {
       case MotionEvent.ACTION_UP:
       case MotionEvent.ACTION_POINTER_UP:
-        dismissKeyPreview();
+        dismissKeyPreviewDelayed();
         _pointers.onTouchUp(event.getPointerId(event.getActionIndex()));
         break;
       case MotionEvent.ACTION_DOWN:
@@ -522,6 +539,15 @@ public class Keyboard2View extends View
       }
     }
     catch (Throwable ignored) {}
+  }
+
+  private void dismissKeyPreviewDelayed()
+  {
+    _lastPreviewKey = null;
+    if (_keyPreviewPopup != null)
+    {
+      _keyPreviewPopup.dismissDelayed();
+    }
   }
 
   private void dismissKeyPreview()
@@ -795,13 +821,31 @@ public class Keyboard2View extends View
   {
     if (_keyboard == null || _tc == null)
       return;
-    boolean isCustom = (_previewTheme != null) || CustomThemeStore.instance(getContext()).isCustomThemeActive(_config);
+    _drawDensity = getResources().getDisplayMetrics().density;
+    CustomThemeStore store = (_previewTheme == null) ? CustomThemeStore.instance(getContext()) : null;
+    boolean isCustom = (_previewTheme != null) || (store != null && store.isCustomThemeActive(_config));
+    _drawIsCustom = isCustom;
     if (_previewTheme != null)
     {
-      if (_previewTheme.hasGradient)
+      _drawOuterRadius = _previewTheme.outerCornerRadiusDp * _drawDensity;
+      _drawLockedTextColor = _previewTheme.lockedTextColor;
+      _drawActivatedTextColor = _previewTheme.activatedTextColor;
+      _drawKeyPressedTextColor = _previewTheme.keyPressedTextColor;
+      _drawSubLabelColor = _previewTheme.subLabelColor;
+      _drawShiftTextColor = _previewTheme.shiftTextColor;
+      _drawCtrlTextColor = _previewTheme.ctrlTextColor;
+      _drawEnterTextColor = _previewTheme.enterTextColor;
+      _drawBackspaceTextColor = _previewTheme.backspaceTextColor;
+      _drawActionLabelColor = _previewTheme.actionLabelColor;
+      _drawLabelColor = _previewTheme.labelColor;
+      if (_previewTheme.hasGradient && _tc.keyboard_background_paint != null)
+      {
+        canvas.drawRect(0, 0, getWidth(), getHeight(), _tc.keyboard_background_paint);
+      }
+      else if (_previewTheme.hasGradient)
       {
         float h = getHeight();
-        if (h <= 0 && _tc != null && _keyboard != null)
+        if (h <= 0)
           h = _tc.margin_top + _tc.row_height * _keyboard.keysHeight + _config.margin_bottom;
         Paint gp = new Paint();
         gp.setShader(new LinearGradient(0, 0, 0, h > 0 ? h : 400, _previewTheme.gradientStart, _previewTheme.gradientEnd, Shader.TileMode.CLAMP));
@@ -812,13 +856,27 @@ public class Keyboard2View extends View
         canvas.drawColor(_previewTheme.keyboardBg);
       }
     }
-    else if (isCustom)
+    else if (isCustom && store != null)
     {
-      CustomThemeStore store = CustomThemeStore.instance(getContext());
-      if (store.hasGradient())
+      _drawOuterRadius = store.getOuterCornerRadiusDp() * _drawDensity;
+      _drawLockedTextColor = store.getLockedTextColor();
+      _drawActivatedTextColor = store.getActivatedTextColor();
+      _drawKeyPressedTextColor = store.getKeyPressedTextColor();
+      _drawSubLabelColor = store.getSubLabelColor();
+      _drawShiftTextColor = store.getShiftTextColor();
+      _drawCtrlTextColor = store.getCtrlTextColor();
+      _drawEnterTextColor = store.getEnterTextColor();
+      _drawBackspaceTextColor = store.getBackspaceTextColor();
+      _drawActionLabelColor = store.getActionLabelColor();
+      _drawLabelColor = store.getLabelColor();
+      if (store.hasGradient() && _tc.keyboard_background_paint != null)
+      {
+        canvas.drawRect(0, 0, getWidth(), getHeight(), _tc.keyboard_background_paint);
+      }
+      else if (store.hasGradient())
       {
         float h = getHeight();
-        if (h <= 0 && _tc != null && _keyboard != null)
+        if (h <= 0)
           h = _tc.margin_top + _tc.row_height * _keyboard.keysHeight + _config.margin_bottom;
         Paint gp = new Paint();
         gp.setShader(new LinearGradient(0, 0, 0, h > 0 ? h : 400, store.getGradientStart(), store.getGradientEnd(), Shader.TileMode.CLAMP));
@@ -829,14 +887,18 @@ public class Keyboard2View extends View
         canvas.drawColor(store.getKeyboardBg());
       }
     }
-    else if (_tc.keyboard_background_paint != null)
+    else
     {
-      canvas.drawRect(
-              0,
-              0,
-              getWidth(),
-              getHeight(),
-              _tc.keyboard_background_paint);
+      _drawOuterRadius = (store != null) ? (store.getOuterCornerRadiusDp() * _drawDensity) : 0f;
+      if (_tc.keyboard_background_paint != null)
+      {
+        canvas.drawRect(
+                0,
+                0,
+                getWidth(),
+                getHeight(),
+                _tc.keyboard_background_paint);
+      }
     }
 
     float y = _tc.margin_top;
@@ -929,7 +991,7 @@ public class Keyboard2View extends View
     float padding = w / 2.f;
     _tmpRect.set(x + padding, y + padding, x + keyW - padding, y + keyH - padding);
 
-    float outerRadius = getOuterCornerRadius();
+    float outerRadius = _drawOuterRadius;
     boolean hasCustomCorner = (outerRadius > 0) && (isBottomLeftCorner || isBottomRightCorner);
 
     if (hasCustomCorner)
@@ -1053,45 +1115,29 @@ public class Keyboard2View extends View
     boolean isLocked = (flags != -1 && (flags & Pointers.FLAG_P_LOCKED) != 0);
     boolean isLatched = (flags != -1 && (flags & (Pointers.FLAG_P_LATCHED | Pointers.FLAG_P_LATCHABLE)) != 0 && !isLocked);
 
-    boolean isCustom = (_previewTheme != null) || CustomThemeStore.instance(getContext()).isCustomThemeActive(_config);
+    boolean isCustom = _drawIsCustom;
 
     if (isLocked)
     {
-      if (isCustom)
-      {
-        if (_previewTheme != null) return _previewTheme.lockedTextColor;
-        return CustomThemeStore.instance(getContext()).getLockedTextColor();
-      }
-      return _theme.lockedColor;
+      return isCustom ? _drawLockedTextColor : _theme.lockedColor;
     }
 
     if (isLatched)
     {
-      if (isCustom)
-      {
-        if (_previewTheme != null) return _previewTheme.activatedTextColor;
-        return CustomThemeStore.instance(getContext()).getActivatedTextColor();
-      }
-      return _theme.activatedColor;
+      return isCustom ? _drawActivatedTextColor : _theme.activatedColor;
     }
 
     boolean isFingerDown = (parentKey != null && _pointers.isKeyValueFingerDown(parentKey, k));
     if (isFingerDown)
     {
-      if (isCustom)
-      {
-        if (_previewTheme != null) return _previewTheme.keyPressedTextColor;
-        return CustomThemeStore.instance(getContext()).getKeyPressedTextColor();
-      }
-      return _theme.pressedColor;
+      return isCustom ? _drawKeyPressedTextColor : _theme.pressedColor;
     }
 
     if (sublabel)
     {
       if (isCustom)
       {
-        if (_previewTheme != null) return _previewTheme.subLabelColor;
-        return CustomThemeStore.instance(getContext()).getSubLabelColor();
+        return _drawSubLabelColor;
       }
       if (k.hasFlagsAny(KeyValue.FLAG_SECONDARY | KeyValue.FLAG_GREYED))
       {
@@ -1104,34 +1150,12 @@ public class Keyboard2View extends View
 
     if (isCustom)
     {
-      if (isShiftKey(parentKey))
-      {
-        if (_previewTheme != null) return _previewTheme.shiftTextColor;
-        return CustomThemeStore.instance(getContext()).getShiftTextColor();
-      }
-      if (isCtrlKey(parentKey))
-      {
-        if (_previewTheme != null) return _previewTheme.ctrlTextColor;
-        return CustomThemeStore.instance(getContext()).getCtrlTextColor();
-      }
-      if (isEnterKey(parentKey))
-      {
-        if (_previewTheme != null) return _previewTheme.enterTextColor;
-        return CustomThemeStore.instance(getContext()).getEnterTextColor();
-      }
-      if (isBackspaceKey(parentKey))
-      {
-        if (_previewTheme != null) return _previewTheme.backspaceTextColor;
-        return CustomThemeStore.instance(getContext()).getBackspaceTextColor();
-      }
-      if (isActionKey(parentKey))
-      {
-        if (_previewTheme != null) return _previewTheme.actionLabelColor;
-        return CustomThemeStore.instance(getContext()).getActionLabelColor();
-      }
-
-      if (_previewTheme != null) return _previewTheme.labelColor;
-      return CustomThemeStore.instance(getContext()).getLabelColor();
+      if (isShiftKey(parentKey)) return _drawShiftTextColor;
+      if (isCtrlKey(parentKey)) return _drawCtrlTextColor;
+      if (isEnterKey(parentKey)) return _drawEnterTextColor;
+      if (isBackspaceKey(parentKey)) return _drawBackspaceTextColor;
+      if (isActionKey(parentKey)) return _drawActionLabelColor;
+      return _drawLabelColor;
     }
 
     if (k.hasFlagsAny(KeyValue.FLAG_SECONDARY | KeyValue.FLAG_GREYED))
@@ -1173,7 +1197,7 @@ public class Keyboard2View extends View
     p = BanglaFont.forText(getContext(), p, str);
     if (str != null && !str.isEmpty() && keyW > 0f)
     {
-      float density = getResources().getDisplayMetrics().density;
+      float density = _drawDensity;
       float r = (tc != null) ? tc.border_radius : 0f;
       float w = (tc != null) ? tc.border_width : 0f;
       float textWidth = p.measureText(str);
@@ -1197,7 +1221,7 @@ public class Keyboard2View extends View
       return;
     }
 
-    String labelText = getLayoutDisplayName();
+    String labelText = _cachedLayoutDisplayName;
     if (labelText == null || labelText.isEmpty())
     {
       if (k.keys != null && k.keys[0] != null)
@@ -1208,30 +1232,17 @@ public class Keyboard2View extends View
     int color;
     if (isKeyDown)
     {
-      if (_previewTheme != null)
-        color = _previewTheme.keyPressedTextColor;
-      else if (CustomThemeStore.instance(getContext()).isCustomThemeActive(_config))
-        color = CustomThemeStore.instance(getContext()).getKeyPressedTextColor();
-      else
-        color = _theme.pressedColor;
-    }
-    else if (_previewTheme != null)
-    {
-      color = _previewTheme.labelColor;
-    }
-    else if (CustomThemeStore.instance(getContext()).isCustomThemeActive(_config))
-    {
-      color = CustomThemeStore.instance(getContext()).getLabelColor();
+      color = _drawIsCustom ? _drawKeyPressedTextColor : _theme.pressedColor;
     }
     else
     {
-      color = _theme.labelColor;
+      color = _drawIsCustom ? _drawLabelColor : _theme.labelColor;
     }
 
     float textSize = _mainLabelSize * 0.72f;
     Paint p = tc.label_paint(false, color, textSize);
     p = BanglaFont.forText(getContext(), p, labelText);
-    float density = getResources().getDisplayMetrics().density;
+    float density = _drawDensity;
     float r = (tc != null) ? tc.border_radius : 0f;
     float w = (tc != null) ? tc.border_width : 0f;
     float textWidth = p.measureText(labelText);
@@ -1350,12 +1361,12 @@ public class Keyboard2View extends View
     if (kv == null)
       return;
 
-    float density = getResources().getDisplayMetrics().density;
+    float density = _drawDensity;
     float r = (tc != null) ? tc.border_radius : 0f;
     float w = (tc != null) ? tc.border_width : 0f;
 
     // Check if key corner has outer radius (e.g. bottom-left Ctrl, bottom-right Enter)
-    float outerRadius = getOuterCornerRadius();
+    float outerRadius = _drawOuterRadius;
     if (isBottomLeft && a == Paint.Align.LEFT && v == Vertical.BOTTOM && outerRadius > 0)
     {
       r = Math.max(r, outerRadius);
@@ -1449,7 +1460,7 @@ public class Keyboard2View extends View
       return;
     Paint p = tc.indication_paint;
     p = BanglaFont.forText(getContext(), p, k.indication);
-    float density = getResources().getDisplayMetrics().density;
+    float density = _drawDensity;
     float r = (tc != null && tc.key != null) ? tc.key.border_radius : 0f;
     float indSize = _subLabelSize;
     if (r > 3f * density)

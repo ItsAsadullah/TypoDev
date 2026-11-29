@@ -38,11 +38,10 @@ jobs:
           TypoDev ${{ env.VERSION }} is a fast, privacy-focused Android keyboard with Bengali/Avro/Jatiyo typing, AI Assistant & Math Solver, Clipboard & Snippets, Voice Typing, and customizable themes.
 
           ### What's New in ${{ env.VERSION }}
-          - **Comprehensive Typing & Avro Fixes**: Eliminated composing word duplication across all in-keyboard bars (AI Prompt, Emoji Search, Clipboard Search/Add, Translate), added `kO` -> `কো` & `ৎ` phonetic protections, ZWNJ/ZWJ Bangla conjunct handling, surrogate-pair safe emoji deletion, and accurate `CAP_MODE_WORDS` / `CAP_MODE_CHARACTERS` autocapitalisation.
-          - **Smarter AI Assistant, Math Solver & Vision**: Fixed offline Bangla math regex (`(ক+খ)²`), preserved multi-line list formatting when stripping emojis, skipped Gemini 2.5 reasoning thought blocks, improved standalone Ask AI prompts, added vision fallback routing, and enforced password-field privacy guards.
-          - **Suggestions, Autocorrect & Inline Algebra**: Protected valid short English words (`id`, `shell`, `lets`) & prefix completions on spacebar, fixed ordinals (`11th`/`12th`/`13th`), fixed trinomial/binomial inline algebra expansion, and added unlearned word rejection tracking.
-          - **In-App GitHub Auto-Update Checker**: Automatic update check (every 12h in Launcher/Settings) plus manual **Check for Updates** in Settings -> About.
-          - **Performance, Direct Boot & R8 Optimization**: Enabled GPU hardware acceleration, unified Direct Boot safety across all stores, removed 2,600+ lines of dead legacy code, and hardened Manifest & ProGuard/R8 rules.
+          - **Suggestion Bar Backspace Fix**: Tapping a suggestion from the suggestion bar (English, Bengali, Avro, or Banglish) now deletes one character at a time on Backspace instead of reverting the whole word back to the typed prefix, while keeping automatic spacebar autocorrect undo and inline calculator undo intact.
+          - **Smooth Typing & Lag Elimination**: Eliminated repeated per-keystroke Binder IPC reads via exact line-level slash-command caching, stale typing-echo filtering, and redundant cursor-text lookups; hoisted custom theme and paint lookups out of `Keyboard2View.onDraw()`, reused key preview popups, moved sound pack loading off the UI thread, guarded heavy regexes in algebra/Arabic/English engines, added length-bucketed lexicon indexing & snippet caching, and batched `NextWordPredictor` & `UserVocabularyStore` disk saves.
+          - **Inline Clipboard AI Assistant**: Run AI actions on copied clipboard text inline inside the keyboard without closing the keyboard or showing blocking popups.
+          - **Reliability & Test Coverage**: Verified with 397 automated unit tests covering suggestion backspace behavior, lag-free typing caches, Avro phonetic typing, and inline clipboard AI workflows.
 
           ### Download and install
           Download **TypoDev-${{ env.VERSION }}-release.apk** below and install it. Android 5.0 or newer is supported (arm64-v8a, armeabi-v7a, x86, x86_64).

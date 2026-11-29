@@ -896,6 +896,26 @@ public class AiPaneView extends LinearLayout
     }
   }
 
+  public void openWithClipboardText(String clipText, int targetHeight, int bottomSafety)
+  {
+    open(targetHeight, bottomSafety);
+    if (clipText != null && !clipText.trim().isEmpty())
+    {
+      _clipboardText = clipText.trim();
+      _currentWorkingText = _clipboardText;
+      _usingClipboard = true;
+      _clipboardAutoSelected = false;
+      updateContextDisplay();
+    }
+  }
+
+  public String getExplicitWorkingTextForPromptBar()
+  {
+    if (_currentWorkingText == null || _currentWorkingText.trim().isEmpty()) return "";
+    if (_usingClipboard && _clipboardAutoSelected) return "";
+    return _currentWorkingText;
+  }
+
   private long _lastSettingsOpenTime = 0;
   private void openSettingsDialog()
   {

@@ -29,9 +29,9 @@ import typodev.keyboard.Config;
 public final class ClipboardImageStore {
   public interface AnalysisCallback { void onComplete(byte[] jpeg); }
   public interface ImportCallback { void onComplete(boolean success); }
-  private static ClipboardImageStore instance;
+  private static volatile ClipboardImageStore instance;
   private final Context context;
-  private SharedPreferences prefs;
+  private volatile SharedPreferences prefs;
   private File directory;
   private final ClipboardImageIndex index = new ClipboardImageIndex("[]");
   private final List<JSONObject> entries = index.entries;
@@ -41,10 +41,14 @@ public final class ClipboardImageStore {
   private final java.util.Map<String, List<ImportCallback>> pending = new java.util.HashMap<>();
   private final Runnable scan = () -> scanScreenshots();
 
-  public static synchronized ClipboardImageStore get(Context context) {
-    if (instance == null) instance = new ClipboardImageStore(context.getApplicationContext());
-    instance.initialize();
-    return instance;
+  public static ClipboardImageStore get(Context context) {
+    ClipboardImageStore cur = instance;
+    if (cur != null && cur.prefs != null) return cur;
+    synchronized (ClipboardImageStore.class) {
+      if (instance == null) instance = new ClipboardImageStore(context.getApplicationContext());
+      instance.initialize();
+      return instance;
+    }
   }
 
   private ClipboardImageStore(Context context) {
@@ -151,13 +155,21 @@ public final class ClipboardImageStore {
     return e == null ? null : Uri.fromFile(new File(directory, e.optString("file") + ".png"));
   }
 
-  public synchronized String recentSuggestion(long textTimestamp) {
-    if (!initialize()) return null;
-    long time = prefs.getLong("suggestion_time", 0);
-    String file = prefs.getString("suggestion_file", "");
-    if (time < textTimestamp || System.currentTimeMillis() - time > 300000
-        || prefs.getLong("dismissed_suggestion_time", 0) == time || !validFile(file)) return null;
-    return uri(file).toString();
+  public String recentSuggestion(long textTimestamp) {
+    SharedPreferences p = prefs;
+    if (p == null) {
+      if (!initialize()) return null;
+      p = prefs;
+      if (p == null) return null;
+    }
+    long time = p.getLong("suggestion_time", 0);
+    if (time == 0L || time < textTimestamp || System.currentTimeMillis() - time > 300000L
+        || p.getLong("dismissed_suggestion_time", 0) == time) return null;
+    synchronized (this) {
+      String file = p.getString("suggestion_file", "");
+      if (!validFile(file)) return null;
+      return uri(file).toString();
+    }
   }
   public synchronized void dismissSuggestion(String key) {
     if (initialize() && key != null && key.equals(uri(prefs.getString("suggestion_file", "")).toString()))

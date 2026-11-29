@@ -24,26 +24,34 @@ import java.util.concurrent.Executors;
 public class BlockedSuggestionsStore
 {
   private static final String STORE_FILE_NAME = "blocked_suggestions_v1.txt";
-  private static BlockedSuggestionsStore _instance;
+  private static volatile BlockedSuggestionsStore _instance;
 
-  public static synchronized BlockedSuggestionsStore instance(Context context)
+  public static BlockedSuggestionsStore instance(Context context)
   {
-    if (_instance == null)
+    BlockedSuggestionsStore cur = _instance;
+    if (cur != null && cur._loaded && (context == null || cur._context != null))
     {
-      _instance = new BlockedSuggestionsStore(context != null ? context.getApplicationContext() : null);
+      return cur;
     }
-    else if (context != null)
+    synchronized (BlockedSuggestionsStore.class)
     {
-      if (_instance._context == null)
+      if (_instance == null)
       {
-        _instance._context = context.getApplicationContext();
+        _instance = new BlockedSuggestionsStore(context != null ? context.getApplicationContext() : null);
       }
-      if (!_instance._loaded)
+      else if (context != null)
       {
-        _instance.loadFromDisk();
+        if (_instance._context == null)
+        {
+          _instance._context = context.getApplicationContext();
+        }
+        if (!_instance._loaded)
+        {
+          _instance.loadFromDisk();
+        }
       }
+      return _instance;
     }
-    return _instance;
   }
 
   private volatile Context _context;
@@ -93,7 +101,7 @@ public class BlockedSuggestionsStore
 
   public boolean isBlocked(String rawWord)
   {
-    if (rawWord == null) return false;
+    if (_blocked.isEmpty() || rawWord == null) return false;
     String clean = clean(rawWord);
     if (clean.isEmpty()) return false;
     return _blocked.containsKey(clean.toLowerCase(Locale.ROOT));

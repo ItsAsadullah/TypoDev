@@ -37,13 +37,38 @@ public class AvroPhoneticParser {
                cp == 0x09DF;   // য়
     }
 
-    private static boolean endsInBanglaConsonant(String str) {
-        if (str == null || str.isEmpty()) return false;
-        char last = str.charAt(str.length() - 1);
+    private static boolean endsInBanglaConsonant(CharSequence str) {
+        if (str == null || str.length() == 0) return false;
+        int len = str.length();
+        char last = str.charAt(len - 1);
         if (isBanglaConsonant(last)) return true;
 
-        if (String.valueOf(last).equals(BENGALI_NUKTA) && str.length() >= 2) {
-            return isBanglaConsonant(str.charAt(str.length() - 2));
+        if (last == '\u09BC' && len >= 2) {
+            return isBanglaConsonant(str.charAt(len - 2));
+        }
+        return false;
+    }
+
+    private static boolean containsBengaliDigit(String str) {
+        for (int i = 0; i < str.length(); i++) {
+            char c = str.charAt(i);
+            if (c >= '\u09E6' && c <= '\u09EF') return true;
+        }
+        return false;
+    }
+
+    private static boolean isPureAsciiLetters(String str) {
+        for (int i = 0; i < str.length(); i++) {
+            char c = str.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
+        }
+        return !str.isEmpty();
+    }
+
+    private static boolean needsNfcNormalization(String str) {
+        for (int i = 0; i < str.length(); i++) {
+            char c = str.charAt(i);
+            if (c == '\u09BC' || c == '\u09C7') return true;
         }
         return false;
     }
@@ -177,11 +202,11 @@ public class AvroPhoneticParser {
             }
 
             String effective = match.replace;
-            if (!banglaDigits && effective.matches(".*[০-৯].*")) {
+            if (!banglaDigits && containsBengaliDigit(effective)) {
                 effective = String.valueOf(segment.charAt(pos));
             }
 
-            if (endsInBanglaConsonant(bangla.toString()) && startsWithBanglaConsonant(effective)) {
+            if (endsInBanglaConsonant(bangla) && startsWithBanglaConsonant(effective)) {
                 bangla.append(BENGALI_HASANTA);
             }
 
@@ -197,11 +222,14 @@ public class AvroPhoneticParser {
     public static String parse(String input, boolean banglaDigits, boolean banglaFullStop, boolean useDictionary) {
         if (input == null || input.isEmpty()) return "";
 
-        StringBuilder bangla = new StringBuilder();
-
+        String result;
         if (!useDictionary) {
-            bangla.append(phoneticParse(input, banglaDigits));
+            result = phoneticParse(input, banglaDigits);
+        } else if (isPureAsciiLetters(input)) {
+            String hit = AvroData.DICTIONARY.get(input.toLowerCase(Locale.ROOT));
+            result = (hit != null) ? hit : phoneticParse(input, banglaDigits);
         } else {
+            StringBuilder bangla = new StringBuilder();
             Matcher matcher = TOKEN_REGEX.matcher(input);
             while (matcher.find()) {
                 String word = matcher.group(1);
@@ -218,20 +246,24 @@ public class AvroPhoneticParser {
                     bangla.append(phoneticParse(other, banglaDigits));
                 }
             }
+            result = bangla.toString();
         }
 
-        String result = bangla.toString();
-        if (!banglaFullStop) {
+        if (!banglaFullStop && result.indexOf('।') >= 0) {
             result = result.replace("।", ".");
         }
-        if (result.contains(IMPLICIT_A_MARKER)) {
+        if (result.indexOf('\u200C') >= 0) {
             result = result.replace(IMPLICIT_A_MARKER, "");
         }
 
-        result = java.text.Normalizer.normalize(result, java.text.Normalizer.Form.NFC);
-        result = result.replace("\u09a1\u09bc", "\u09dc")
-                       .replace("\u09a2\u09bc", "\u09dd")
-                       .replace("\u09af\u09bc", "\u09df");
+        if (needsNfcNormalization(result)) {
+            result = java.text.Normalizer.normalize(result, java.text.Normalizer.Form.NFC);
+        }
+        if (result.indexOf('\u09BC') >= 0) {
+            result = result.replace("\u09a1\u09bc", "\u09dc")
+                           .replace("\u09a2\u09bc", "\u09dd")
+                           .replace("\u09af\u09bc", "\u09df");
+        }
         return result;
     }
 }

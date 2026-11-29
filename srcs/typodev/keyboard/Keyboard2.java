@@ -95,6 +95,9 @@ public class Keyboard2 extends InputMethodService
   private Handler _handler;
   private long _inputSessionId = 0;
   private boolean _slashEnterHandled;
+  private boolean _slashCacheValid = false;
+  private boolean _slashLineHasNonWhitespace = false;
+  private typodev.keyboard.ai.SlashCommand.Input _cachedSlashInput = null;
   private long _inlineResponseId = 0;
   private typodev.keyboard.ai.AiWritingResultsView _writing_results;
   private typodev.keyboard.ai.AiWritingDraft _lastWritingDraft;
@@ -291,7 +294,51 @@ public class Keyboard2 extends InputMethodService
     return _inputSessionId;
   }
 
+  public void invalidateSlashCommandCache()
+  {
+    _slashCacheValid = false;
+    _slashLineHasNonWhitespace = false;
+    _cachedSlashInput = null;
+  }
+
+  public void onOrdinaryTextTyped(String text)
+  {
+    if (text == null || text.isEmpty()) return;
+    if (!_slashCacheValid || _cachedSlashInput != null)
+    {
+      _slashCacheValid = false;
+      return;
+    }
+    for (int i = 0; i < text.length(); i++)
+    {
+      char c = text.charAt(i);
+      if (c == '\n' || c == '\r')
+      {
+        _slashLineHasNonWhitespace = false;
+        _cachedSlashInput = null;
+        _slashCacheValid = true;
+      }
+      else if (c == '/')
+      {
+        if (!_slashLineHasNonWhitespace)
+        {
+          _slashCacheValid = false;
+          return;
+        }
+      }
+      else if (!Character.isWhitespace(c))
+      {
+        _slashLineHasNonWhitespace = true;
+      }
+    }
+  }
+
   public typodev.keyboard.ai.SlashCommand.Input getSlashCommandInput()
+  {
+    return getSlashCommandInput(false);
+  }
+
+  private typodev.keyboard.ai.SlashCommand.Input getSlashCommandInput(boolean forceFresh)
   {
     if (_writing_results != null || _magic_tools_pane != null || _math_solver != null || isToolsPaneVisible()
         || isAiPaneVisible() || isFancyPaneVisible() || _isEmojiSearchMode || _isAiSettingsOpen
@@ -299,7 +346,53 @@ public class Keyboard2 extends InputMethodService
         || typodev.keyboard.voice.OfflineVoiceTypingService.isListening()
         || getCurrentInputConnection() != getTargetAppInputConnection()
         || !typodev.keyboard.ai.SlashCommandEditor.eligible(getCurrentInputEditorInfo())) return null;
-    return typodev.keyboard.ai.SlashCommandEditor.read(getTargetAppInputConnection());
+    if (!forceFresh && _keyeventhandler != null && _keyeventhandler.is_selection_not_empty())
+    {
+      return null;
+    }
+    if (!forceFresh && _slashCacheValid)
+    {
+      return _cachedSlashInput;
+    }
+    InputConnection conn = getTargetAppInputConnection();
+    if (conn == null) return null;
+    typodev.keyboard.ai.SlashCommand.Input input = null;
+    boolean lineHasNonWs = false;
+    try
+    {
+      CharSequence selection = conn.getSelectedText(0);
+      if (selection == null || selection.length() == 0)
+      {
+        CharSequence before = conn.getTextBeforeCursor(typodev.keyboard.ai.SlashCommand.MAX_CONTEXT + 1, 0);
+        if (before != null)
+        {
+          String bStr = before.toString();
+          int lineStart = Math.max(bStr.lastIndexOf('\n'), bStr.lastIndexOf('\r')) + 1;
+          for (int i = lineStart; i < bStr.length(); i++)
+          {
+            if (!Character.isWhitespace(bStr.charAt(i)))
+            {
+              lineHasNonWs = true;
+              break;
+            }
+          }
+          typodev.keyboard.ai.SlashCommand.Input parsed = typodev.keyboard.ai.SlashCommand.parse(bStr);
+          if (parsed != null)
+          {
+            CharSequence after = conn.getTextAfterCursor(1, 0);
+            if (after == null || after.length() == 0 || after.charAt(0) == '\n' || after.charAt(0) == '\r')
+            {
+              input = parsed;
+            }
+          }
+        }
+      }
+    }
+    catch (RuntimeException ignored) {}
+    _cachedSlashInput = input;
+    _slashLineHasNonWhitespace = lineHasNonWs;
+    _slashCacheValid = true;
+    return input;
   }
 
   /** Refresh just visibility while typing; do not reset dictionaries or candidate state. */
@@ -310,24 +403,27 @@ public class Keyboard2 extends InputMethodService
         || isFancyPaneVisible() || _isEmojiSearchMode || _isAiSettingsOpen) return;
     boolean normal = _config.suggestions_enabled && _config.editor_config.should_show_candidates_view
         && !_config.split_layout;
-    _candidates_view.setVisibility(normal || getSlashCommandInput() != null ? View.VISIBLE : View.GONE);
+    int targetVis = (normal || getSlashCommandInput() != null) ? View.VISIBLE : View.GONE;
+    if (_candidates_view.getVisibility() != targetVis)
+      _candidates_view.setVisibility(targetVis);
   }
 
   public void chooseSlashCommand(typodev.keyboard.ai.SlashCommand.Input expected,
       typodev.keyboard.ai.SlashCommand selected, long session)
   {
-    typodev.keyboard.ai.SlashCommand.Input current = getSlashCommandInput();
+    typodev.keyboard.ai.SlashCommand.Input current = getSlashCommandInput(true);
     if (session != _inputSessionId || current == null || expected == null || !current.raw.equals(expected.raw)
         || !current.suggestions().contains(selected)) return;
     if (current.argument.isEmpty())
       typodev.keyboard.ai.SlashCommandEditor.complete(getTargetAppInputConnection(), current, selected);
     else runSlashCommand(current.choose(selected));
+    invalidateSlashCommandCache();
     if (_candidates_view != null) _candidates_view.onTextOrSelectionChanged();
   }
 
   public boolean runSlashCommand()
   {
-    typodev.keyboard.ai.SlashCommand.Input input = getSlashCommandInput();
+    typodev.keyboard.ai.SlashCommand.Input input = getSlashCommandInput(true);
     if (input == null || input.command == null) return false;
     runSlashCommand(input);
     return true;
@@ -388,6 +484,7 @@ public class Keyboard2 extends InputMethodService
     }
     _inputSessionId++;
     _inlineResponseId++;
+    invalidateSlashCommandCache();
     if (_isTranslateMode)
       hideTranslateBar();
     if (_keyeventhandler != null)
@@ -415,6 +512,7 @@ public class Keyboard2 extends InputMethodService
     }
     _isAiPromptInputMode = false;
     _aiPromptInputConnection = null;
+    if (_ai_prompt_bar != null) _ai_prompt_bar.cancelPendingRequests();
     _isEmojiSearchMode = false;
     _emojiSearchInputConnection = null;
     _isClipboardSearchMode = false;
@@ -767,6 +865,7 @@ public class Keyboard2 extends InputMethodService
     _ai_prompt_bar = (typodev.keyboard.ai.AiPromptBarView)_keyboard_container_view.findViewById(R.id.ai_prompt_bar);
     if (_ai_prompt_bar != null)
     {
+      _ai_prompt_bar.init(this);
       _ai_prompt_bar.setOnPromptActionListener(new typodev.keyboard.ai.AiPromptBarView.OnPromptActionListener()
       {
         @Override
@@ -778,7 +877,7 @@ public class Keyboard2 extends InputMethodService
         @Override
         public void onCancel()
         {
-          exitAiPromptTypingMode(null, false);
+          closeAiPromptBar(_ai_prompt_bar.isOpenedFromAiPane(), false);
         }
       });
     }
@@ -1006,11 +1105,57 @@ public class Keyboard2 extends InputMethodService
     }
   }
 
+  public void commitComposingForAiBar()
+  {
+    if (_keyeventhandler != null) _keyeventhandler.commitAvroComposing();
+  }
+
+  /**
+   * Opens the Keyboard-Open AI Assistant Bar directly above Keyboard2View for a clipboard item.
+   * Keeps Keyboard2View visible and typable with zero floating AlertDialog popups.
+   */
+  public void showClipboardAiMode(String clipText, String autoQuickAction)
+  {
+    if (_ai_prompt_bar == null || _keyboard_layout_view == null) return;
+
+    if (_keyeventhandler != null) _keyeventhandler.commitAvroComposing();
+    _isClipboardPaneOpen = false;
+    _isClipboardSearchMode = false;
+    _clipboardSearchInputConnection = null;
+    _isAddClipMode = false;
+    _addClipInputConnection = null;
+    _isAiPromptInputMode = true;
+
+    if (_clipboard_pane_view != null) _clipboard_pane_view.setVisibility(View.GONE);
+    if (_clipboard_search_bar != null) _clipboard_search_bar.setVisibility(View.GONE);
+    if (_clipboard_add_bar != null) _clipboard_add_bar.setVisibility(View.GONE);
+    if (_ai_pane_view != null) _ai_pane_view.setVisibility(View.GONE);
+    if (_fancy_pane_view != null) _fancy_pane_view.setVisibility(View.GONE);
+    if (_tools_grid_pane != null) _tools_grid_pane.setVisibility(View.GONE);
+    if (_emoji_search_bar != null) _emoji_search_bar.setVisibility(View.GONE);
+    if (_candidates_view != null) _candidates_view.setVisibility(View.GONE);
+    if (_numeric_pad != null) _numeric_pad.setVisibility(View.GONE);
+    if (_keyboard_wrapper != null) _keyboard_wrapper.setVisibility(View.VISIBLE);
+
+    _ai_prompt_bar.applyTheme(getColorKeyboard(), getColorKey(), getColorLabel(), getColorKeyActivated());
+    _ai_prompt_bar.setVisibility(View.VISIBLE);
+    _keyboard_layout_view.setVisibility(View.VISIBLE);
+    _keyboard_layout_view.setKeyboard(current_layout());
+
+    _aiPromptInputConnection = _ai_prompt_bar.createInputConnection();
+    _ai_prompt_bar.openInlineMode(clipText, true, false, autoQuickAction);
+    _ai_prompt_bar.focusPrompt();
+
+    if (_keyeventhandler != null && _config != null)
+      _keyeventhandler.started(_config);
+  }
+
   public void showAiPromptTypingMode(String initialText)
   {
     if (_ai_prompt_bar == null || _keyboard_layout_view == null) return;
 
     if (_keyeventhandler != null) _keyeventhandler.commitAvroComposing();
+    String workingSource = (_ai_pane_view != null) ? _ai_pane_view.getExplicitWorkingTextForPromptBar() : "";
     _isAiPromptInputMode = true;
 
     if (_ai_pane_view != null)
@@ -1022,18 +1167,52 @@ public class Keyboard2 extends InputMethodService
     if (_keyboard_wrapper != null)
       _keyboard_wrapper.setVisibility(View.VISIBLE);
 
-    int colorKeyboard = (_ai_pane_view != null) ? _ai_pane_view.getColorKeyboard() : 0;
-    int colorKey = (_ai_pane_view != null) ? _ai_pane_view.getColorKey() : 0;
-    int colorLabel = (_ai_pane_view != null) ? _ai_pane_view.getColorLabel() : 0;
-    int colorKeyActivated = (_ai_pane_view != null) ? _ai_pane_view.getColorKeyActivated() : 0;
-    _ai_prompt_bar.applyTheme(colorKeyboard, colorKey, colorLabel, colorKeyActivated);
-
-    _ai_prompt_bar.setPromptText(initialText);
-    _aiPromptInputConnection = _ai_prompt_bar.createInputConnection();
-
+    _ai_prompt_bar.applyTheme(getColorKeyboard(), getColorKey(), getColorLabel(), getColorKeyActivated());
     _ai_prompt_bar.setVisibility(View.VISIBLE);
     _keyboard_layout_view.setVisibility(View.VISIBLE);
     _keyboard_layout_view.setKeyboard(current_layout());
+
+    _aiPromptInputConnection = _ai_prompt_bar.createInputConnection();
+    _ai_prompt_bar.openInlineMode(workingSource, false, true, null);
+    _ai_prompt_bar.setPromptText(initialText);
+    _ai_prompt_bar.focusPrompt();
+
+    if (_keyeventhandler != null && _config != null)
+      _keyeventhandler.started(_config);
+  }
+
+  public void closeAiPromptBar(boolean reopenAiPane, boolean reopenClipboard)
+  {
+    if (_keyeventhandler != null) _keyeventhandler.commitAvroComposing();
+    _isAiPromptInputMode = false;
+    _aiPromptInputConnection = null;
+
+    if (_ai_prompt_bar != null)
+    {
+      _ai_prompt_bar.cancelPendingRequests();
+      _ai_prompt_bar.setVisibility(View.GONE);
+    }
+
+    if (reopenClipboard)
+    {
+      showClipboardPane();
+      return;
+    }
+
+    if (reopenAiPane && _ai_pane_view != null)
+    {
+      if (_keyboard_layout_view != null) _keyboard_layout_view.setVisibility(View.GONE);
+      if (_numeric_pad != null) _numeric_pad.setVisibility(View.GONE);
+      if (_candidates_view != null) _candidates_view.setVisibility(View.GONE);
+      _ai_pane_view.setVisibility(View.VISIBLE);
+    }
+    else
+    {
+      if (_ai_pane_view != null) _ai_pane_view.setVisibility(View.GONE);
+      restoreKeyboardOrNumericPad();
+      refresh_candidates_view();
+    }
+
     if (_keyeventhandler != null && _config != null)
       _keyeventhandler.started(_config);
   }
@@ -1045,7 +1224,10 @@ public class Keyboard2 extends InputMethodService
     _aiPromptInputConnection = null;
 
     if (_ai_prompt_bar != null)
+    {
+      _ai_prompt_bar.cancelPendingRequests();
       _ai_prompt_bar.setVisibility(View.GONE);
+    }
     if (_keyboard_layout_view != null)
       _keyboard_layout_view.setVisibility(View.GONE);
     if (_numeric_pad != null)
@@ -1151,13 +1333,52 @@ public class Keyboard2 extends InputMethodService
     }
   }
 
+  public void showAiPaneWithClipboardText(String clipText)
+  {
+    try
+    {
+      if (_ai_pane_view == null) return;
+      if (_keyeventhandler != null) _keyeventhandler.commitAvroComposing();
+      _isAiPromptInputMode = false;
+      _aiPromptInputConnection = null;
+      _isClipboardPaneOpen = false;
+      if (_ai_prompt_bar != null)
+      {
+        _ai_prompt_bar.cancelPendingRequests();
+        _ai_prompt_bar.setVisibility(View.GONE);
+      }
+      if (_clipboard_pane_view != null) _clipboard_pane_view.setVisibility(View.GONE);
+
+      int h = getTargetPaneHeight();
+      int bottomSafety = getBottomSafety();
+      _ai_pane_view.openWithClipboardText(clipText, h, bottomSafety);
+
+      if (_candidates_view != null)
+        _candidates_view.setVisibility(View.GONE);
+      if (_keyboard_layout_view != null)
+        _keyboard_layout_view.setVisibility(View.GONE);
+      if (_numeric_pad != null)
+        _numeric_pad.setVisibility(View.GONE);
+      if (_tools_grid_pane != null)
+        _tools_grid_pane.setVisibility(View.GONE);
+
+      _ai_pane_view.setVisibility(View.VISIBLE);
+    }
+    catch (Throwable t)
+    {
+      Logs.print_exception(t);
+      restoreKeyboardOrNumericPad();
+      refresh_candidates_view();
+    }
+  }
+
   public void closeAiPane()
   {
     try
     {
       if (_isAiPromptInputMode)
       {
-        exitAiPromptTypingMode(null, false);
+        closeAiPromptBar(_ai_prompt_bar != null && _ai_prompt_bar.isOpenedFromAiPane(), false);
         return;
       }
       if (_ai_pane_view != null)
@@ -1204,12 +1425,25 @@ public class Keyboard2 extends InputMethodService
     _dialogInputConnection = null;
     _dialogActiveEditText = null;
     typodev.keyboard.ai.AiSettingsDialog.sActiveDialogEditText = null;
-    if (isAiPaneVisible())
+    if (_isAiPromptInputMode)
     {
       if (_candidates_view != null)
         _candidates_view.setVisibility(View.GONE);
-      if (_ai_pane_view != null)
-        _ai_pane_view.setVisibility(View.VISIBLE);
+      if (_ai_prompt_bar != null)
+      {
+        _ai_prompt_bar.onSettingsUpdated();
+        _ai_prompt_bar.setVisibility(View.VISIBLE);
+      }
+      if (_keyboard_wrapper != null)
+        _keyboard_wrapper.setVisibility(View.VISIBLE);
+      if (_keyboard_layout_view != null)
+        _keyboard_layout_view.setVisibility(View.VISIBLE);
+    }
+    else if (_ai_pane_view != null && _ai_pane_view.getVisibility() == View.VISIBLE)
+    {
+      if (_candidates_view != null)
+        _candidates_view.setVisibility(View.GONE);
+      _ai_pane_view.setVisibility(View.VISIBLE);
     }
     else
     {
@@ -2036,9 +2270,10 @@ public class Keyboard2 extends InputMethodService
       return;
     }
     boolean should_show =
-      getSlashCommandInput() != null || (_config.suggestions_enabled
+      (_config.suggestions_enabled
       && _config.editor_config.should_show_candidates_view
-      && !_config.split_layout);
+      && !_config.split_layout)
+      || getSlashCommandInput() != null;
     if (should_show)
     {
       _candidates_view.refresh_config(_config);
@@ -2401,6 +2636,12 @@ public class Keyboard2 extends InputMethodService
   public void onUpdateSelection(int oldSelStart, int oldSelEnd, int newSelStart, int newSelEnd, int candidatesStart, int candidatesEnd)
   {
     super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
+    boolean isForwardTypingStep = (oldSelStart >= 0 && oldSelStart == oldSelEnd
+        && newSelStart == newSelEnd && newSelStart > oldSelStart);
+    if (!isForwardTypingStep || !_slashCacheValid || _cachedSlashInput != null || !_slashLineHasNonWhitespace)
+    {
+      invalidateSlashCommandCache();
+    }
     if (_candidates_view != null && oldSelStart >= 0 && oldSelEnd >= 0
         && (oldSelStart != newSelStart || oldSelEnd != newSelEnd))
       _candidates_view.dismissClipboardPreview();
@@ -2602,6 +2843,8 @@ public class Keyboard2 extends InputMethodService
       return input != null && !input.hasDelimiter;
     }
     @Override public boolean runSlashCommand() { return Keyboard2.this.runSlashCommand(); }
+    @Override public void onOrdinaryTextTyped(String text) { Keyboard2.this.onOrdinaryTextTyped(text); }
+    @Override public void invalidateSlashCommandCache() { Keyboard2.this.invalidateSlashCommandCache(); }
 
     @Override
     public void showMathSolver(String mathProblem)

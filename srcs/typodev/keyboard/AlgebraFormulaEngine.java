@@ -74,19 +74,57 @@ public final class AlgebraFormulaEngine
       "\\b(solve|simplify|evaluate|calculate)\\b"
   );
 
+  // Precompiled function pattern (avoids Pattern.compile on every keystroke)
+  private static final Pattern MATH_FUNC_PATTERN = Pattern.compile(
+      "(sqrt|sin|cos|tan|log|ln|dx/dy|d/dx|lim)\\s*\\("
+  );
+
   private AlgebraFormulaEngine() {}
+
+  /** Fast O(n) pre-filter before running regex matchers in evaluateInline/evaluateDirect. */
+  private static boolean mightContainAlgebraFormula(String s)
+  {
+    boolean hasMinus = false;
+    boolean hasSquare = false;
+    for (int i = 0; i < s.length(); i++)
+    {
+      char c = s.charAt(i);
+      if (c == ')') return true;
+      if (c == '-' || c == '\u2212') hasMinus = true;
+      else if (c == '2' || c == '\u00B2' || c == '\u09E8') hasSquare = true;
+    }
+    return hasMinus && hasSquare;
+  }
+
+  private static boolean hasMathTokens(String s)
+  {
+    for (int i = 0; i < s.length(); i++)
+    {
+      char c = s.charAt(i);
+      if ((c >= '0' && c <= '9') || (c >= '\u09E6' && c <= '\u09EF')
+          || c == '+' || c == '-' || c == '*' || c == '/'
+          || c == '\u00D7' || c == '\u00F7' || c == '^'
+          || c == '(' || c == ')' || c == '\u00B2' || c == '\u00B3'
+          || c == '=' || c == '%')
+      {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /**
    * Evaluates text before cursor to find any recognized algebraic formula.
    */
   public static AlgebraResult evaluateInline(String textBefore)
   {
-    if (textBefore == null || textBefore.trim().isEmpty()) return null;
-    if (hasEmptyEqualsLeftSide(currentClause(textBefore))) return null;
+    if (textBefore == null || textBefore.isEmpty()) return null;
 
     int len = textBefore.length();
     int searchStart = Math.max(0, len - 80);
-    String tail = textBefore.substring(searchStart);
+    String tail = (searchStart == 0) ? textBefore : textBefore.substring(searchStart);
+    if (!mightContainAlgebraFormula(tail)) return null;
+    if (hasEmptyEqualsLeftSide(currentClause(textBefore))) return null;
 
     // Look for matching formula candidate from end of string
     for (int i = 0; i < tail.length(); i++)
@@ -115,7 +153,7 @@ public final class AlgebraFormulaEngine
   {
     if (input == null) return null;
     String trimmed = input.trim();
-    if (trimmed.isEmpty()) return null;
+    if (trimmed.isEmpty() || !mightContainAlgebraFormula(trimmed)) return null;
 
     // 1. Binomial Power: (u + v)2, (u - v)^2, (u + v)3, etc.
     Matcher mBinomial = BINOMIAL_POWER_PATTERN.matcher(trimmed);
@@ -490,15 +528,15 @@ public final class AlgebraFormulaEngine
     if (trimmed.length() < 3 && equals < 0) return false;
 
     // 1. Direct algebra formula
-    if (evaluateDirect(trimmed) != null) return true;
+    if (mightContainAlgebraFormula(trimmed) && evaluateDirect(trimmed) != null) return true;
 
     // 2. Equation with variables or numbers (e.g., 2x + 5 = 15, x^2 - 4 = 0, x=)
-    if (trimmed.contains("=") && (trimmed.matches(".*[0-9a-zA-Z\u0980-\u09FF]+.*")))
+    if (equals >= 0 && containsOperand(trimmed))
     {
       return true;
     }
 
-    boolean hasMathTokens = trimmed.matches(".*[0-9+\\-*/\u00D7\u00F7^()\u00B2\u00B3\u09E6-\u09EF=%].*");
+    boolean hasMathTokens = hasMathTokens(trimmed);
 
     // 3. Question with explicit math digits/operators ending with ?
     if (trimmed.endsWith("?") && hasMathTokens)
@@ -507,15 +545,18 @@ public final class AlgebraFormulaEngine
     }
 
     // 4. Bengali math keywords
-    for (String kw : BN_MATH_KEYWORDS)
+    if (isBengaliScript(trimmed))
     {
-      if (trimmed.contains(kw)) return true;
-    }
-    if (hasMathTokens || trimmed.endsWith("?") || trimmed.contains("কত") || trimmed.contains("নির্ণয়"))
-    {
-      for (String kw : BN_CONTEXT_MATH_KEYWORDS)
+      for (String kw : BN_MATH_KEYWORDS)
       {
         if (trimmed.contains(kw)) return true;
+      }
+      if (hasMathTokens || trimmed.endsWith("?") || trimmed.contains("কত") || trimmed.contains("নির্ণয়"))
+      {
+        for (String kw : BN_CONTEXT_MATH_KEYWORDS)
+        {
+          if (trimmed.contains(kw)) return true;
+        }
       }
     }
 
@@ -531,7 +572,7 @@ public final class AlgebraFormulaEngine
     }
 
     // 6. Common patterns like sqrt(...), sin(...), cos(...), log(...)
-    if (lower.matches(".*(sqrt|sin|cos|tan|log|ln|dx/dy|d/dx|lim)\\s*\\(.*"))
+    if (lower.indexOf('(') >= 0 && MATH_FUNC_PATTERN.matcher(lower).find())
     {
       return true;
     }

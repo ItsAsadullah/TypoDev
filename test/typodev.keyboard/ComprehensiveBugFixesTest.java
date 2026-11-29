@@ -97,7 +97,8 @@ public class ComprehensiveBugFixesTest
   @Test
   public void translateBarSeparatesComposingFromBufferAndPreservesTargetSelectionOnOpen()
   {
-    Context ctx = RuntimeEnvironment.getApplication();
+    Context ctx = new android.view.ContextThemeWrapper(
+        RuntimeEnvironment.getApplication(), R.style.Dark);
     TranslateBarView bar = (TranslateBarView) LayoutInflater.from(ctx)
         .inflate(R.layout.translate_bar, null);
 
@@ -171,15 +172,18 @@ public class ComprehensiveBugFixesTest
           return true;
         });
 
-    Autocapitalisation autocap = new Autocapitalisation(null, (enable, disable) -> {
-      if (enable) shiftState[0] = true;
-      else if (disable) shiftState[0] = false;
-    });
+    Autocapitalisation autocap = new Autocapitalisation(
+        new android.os.Handler(android.os.Looper.getMainLooper()),
+        (enable, disable) -> shiftState[0] = enable);
     autocap.started(conf, mockIc);
     assertTrue(shiftState[0]);
     autocap.typed("a");
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(60));
     assertFalse(shiftState[0]);
     autocap.typed(" ");
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(60));
     assertTrue("CAP_MODE_WORDS should re-enable shift after space", shiftState[0]);
   }
 
@@ -189,7 +193,7 @@ public class ComprehensiveBugFixesTest
     Config conf = new Config();
     conf.editor_config.initial_sel_start = 0;
     conf.editor_config.initial_sel_end = 0;
-    CurrentlyTypedWord word = new CurrentlyTypedWord(null, () -> {});
+    CurrentlyTypedWord word = new CurrentlyTypedWord(null, w -> {});
     InputConnection emptyIc = (InputConnection) Proxy.newProxyInstance(
         InputConnection.class.getClassLoader(),
         new Class<?>[] { InputConnection.class },
@@ -217,16 +221,16 @@ public class ComprehensiveBugFixesTest
   {
     AlgebraFormulaEngine.AlgebraResult tri = AlgebraFormulaEngine.evaluateInline("(a-b-c)^2");
     assertNotNull(tri);
-    assertEquals("a² + b² + c² - 2ab + 2bc - 2ca", tri.result);
+    assertEquals("a² + b² + c² - 2ab + 2bc - 2ca", tri.expansion);
 
     AlgebraFormulaEngine.AlgebraResult bin = AlgebraFormulaEngine.evaluateInline("(2x+3)(2x+5)");
     assertNotNull(bin);
-    assertEquals("4x² + 16x + 15", bin.result);
+    assertEquals("4x² + 16x + 15", bin.expansion);
 
     AlgebraFormulaEngine.AlgebraResult binVars = AlgebraFormulaEngine.evaluateInline("(x+a)(x+b)");
     assertNotNull(binVars);
-    assertTrue(binVars.result.contains("x²"));
-    assertTrue(binVars.result.contains("ab"));
+    assertTrue(binVars.expansion.contains("x²"));
+    assertTrue(binVars.expansion.contains("ab"));
   }
 
   @Test
@@ -272,10 +276,10 @@ public class ComprehensiveBugFixesTest
   public void avroAutocorrectOrdinalsAndRejectionPenaltiesBehaveCorrectly()
   {
     // 1. Avro capital O kar vs standalone O, and khanda-ta (ৎ) never taking hasanta (ৎ্)
-    assertEquals("কো", AvroPhoneticParser.parse("kO"));
-    assertEquals("লোক", AvroPhoneticParser.parse("lOk"));
-    assertEquals("ও", AvroPhoneticParser.parse("O"));
-    String khanda = AvroPhoneticParser.parse("hothat^");
+    assertEquals("কো", AvroPhoneticParser.parse("kO", false, false, true));
+    assertEquals("লোক", AvroPhoneticParser.parse("lOk", false, false, true));
+    assertEquals("ও", AvroPhoneticParser.parse("O", false, false, true));
+    String khanda = AvroPhoneticParser.parse("hothat^", false, false, true);
     assertFalse("Khanda-ta must never form ৎ্", khanda.contains("ৎ্"));
 
     // 2. AutocorrectDecision protects valid short English words and pure prefix completions
@@ -303,7 +307,7 @@ public class ComprehensiveBugFixesTest
 
     // 4. UserVocabularyStore tracks rejection penalty even for unlearned dictionary words
     UserVocabularyStore vocab = new UserVocabularyStore(null);
-    vocab.recordRejection("unwantedword");
+    vocab.recordRejection("unwantedword", "unwantd");
     assertTrue(vocab.getRejectionPenalty("unwantedword") > 0f);
     assertFalse(vocab.containsWord("unwantedword"));
     assertEquals(0, vocab.getWordCount());
@@ -316,7 +320,7 @@ public class ComprehensiveBugFixesTest
     Set<Long> ids = new HashSet<>();
     for (int i = 0; i < 20; i++)
     {
-      Snippet s = Snippet.create("/s" + i, "exp" + i, "Name" + i, SnippetCategory.GENERAL);
+      Snippet s = Snippet.create("/s" + i, "exp" + i, "Name" + i, SnippetCategory.PERSONAL);
       assertTrue("Snippet IDs must be strictly unique", ids.add(s.id));
     }
 
@@ -342,8 +346,8 @@ public class ComprehensiveBugFixesTest
       history.add_clip("first");
       List<ClipboardItem> items = history.clear_expired_and_get_history_items();
       assertEquals(2, items.size());
-      assertEquals("first", items.get(0).text);
-      assertEquals("second", items.get(1).text);
+      assertEquals("first", items.get(0).content);
+      assertEquals("second", items.get(1).content);
     }
     finally
     {
@@ -404,6 +408,150 @@ public class ComprehensiveBugFixesTest
     assertNotNull(parsed);
     assertEquals("2.1.8", parsed.version);
     assertEquals("https://example.com/TypoDev-2.1.8-release.apk", parsed.downloadUrl);
+  }
+
+  @Test
+  public void clipboardAiAssistantKeepsKeyboardOpenGeneratesInlineWithoutPopupsAndInsertsToTargetEditor() throws Exception
+  {
+    List<String> targetCommits = new ArrayList<>();
+    InputConnection targetIc = (InputConnection) Proxy.newProxyInstance(
+        InputConnection.class.getClassLoader(),
+        new Class<?>[] { InputConnection.class },
+        (proxy, method, args) -> {
+          String m = method.getName();
+          if ("commitText".equals(m))
+          {
+            targetCommits.add(String.valueOf(args[0]));
+            return true;
+          }
+          if ("beginBatchEdit".equals(m) || "endBatchEdit".equals(m) || "finishComposingText".equals(m))
+          {
+            return true;
+          }
+          if ("getTextBeforeCursor".equals(m) || "getTextAfterCursor".equals(m) || "getSelectedText".equals(m))
+          {
+            return "";
+          }
+          Class<?> rt = method.getReturnType();
+          if (rt == boolean.class) return false;
+          if (rt == int.class) return 0;
+          return null;
+        });
+
+    Keyboard2 keyboard = new Keyboard2()
+    {
+      @Override
+      public InputConnection getTargetAppInputConnection()
+      {
+        return targetIc;
+      }
+    };
+    org.robolectric.android.controller.ServiceController.of(keyboard, null).create();
+
+    try
+    {
+      EditorInfo info = new EditorInfo();
+      info.inputType = InputType.TYPE_CLASS_TEXT;
+      info.packageName = "test.editor";
+      keyboard.onStartInput(info, false);
+      keyboard.onStartInputView(info, false);
+
+      android.view.ViewGroup container = org.robolectric.util.ReflectionHelpers.getField(keyboard, "_keyboard_container_view");
+      android.view.View keyboardView = container.findViewById(R.id.keyboard_view);
+      android.view.View keyboardWrapper = container.findViewById(R.id.keyboard_wrapper);
+      AiPromptBarView promptBar = container.findViewById(R.id.ai_prompt_bar);
+      typodev.keyboard.clipboard.ClipboardPaneView clipPane = container.findViewById(R.id.clipboard_pane_view);
+
+      assertNotNull(keyboardView);
+      assertNotNull(promptBar);
+      assertNotNull(clipPane);
+
+      // Install deterministic inline AI executor
+      promptBar.setInlineAiExecutor((sourceText, quickAction, customPrompt, cb) -> {
+        if (!customPrompt.isEmpty())
+        {
+          cb.onSuccess("Custom[" + customPrompt + "]: " + sourceText);
+        }
+        else
+        {
+          cb.onSuccess("Quick[" + quickAction + "]: " + sourceText);
+        }
+      });
+
+      // 1. Open Clipboard pane, then click "AI assistant" in card context menu
+      keyboard.showClipboardPane();
+      assertEquals(android.view.View.VISIBLE, clipPane.getVisibility());
+
+      java.lang.reflect.Method showMenu = typodev.keyboard.clipboard.ClipboardPaneView.class
+          .getDeclaredMethod("showCardContextMenu", ClipboardItem.class, android.view.View.class);
+      showMenu.setAccessible(true);
+      ClipboardItem clip = new ClipboardItem("Hello broken grammar text", true);
+      showMenu.invoke(clipPane, clip, null);
+
+      Field menuPanelField = typodev.keyboard.clipboard.ClipboardPaneView.class.getDeclaredField("_menuPanel");
+      menuPanelField.setAccessible(true);
+      android.view.ViewGroup menuPanel = (android.view.ViewGroup) menuPanelField.get(clipPane);
+      android.widget.TextView aiAssistantOption = findTextViewWithLabel(menuPanel, "AI assistant");
+      assertNotNull("Clipboard card menu must expose 'AI assistant'", aiAssistantOption);
+      aiAssistantOption.performClick();
+
+      // Zero AlertDialog popups; Clipboard pane hides; Keyboard2View & AiPromptBarView are BOTH visible!
+      assertNull("Must never open floating AlertDialog popup",
+          org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+      assertEquals(android.view.View.GONE, clipPane.getVisibility());
+      assertEquals(android.view.View.VISIBLE, keyboardWrapper.getVisibility());
+      assertEquals(android.view.View.VISIBLE, keyboardView.getVisibility());
+      assertEquals(android.view.View.VISIBLE, promptBar.getVisibility());
+      assertEquals("Hello broken grammar text", promptBar.getSourceText());
+
+      // 2. Quick action generates inline while Keyboard2View stays open
+      promptBar.triggerQuickAction(AiPromptBarView.QUICK_GRAMMAR);
+      assertEquals("Quick[grammar]: Hello broken grammar text", promptBar.getGeneratedResult());
+      assertEquals(android.view.View.VISIBLE, keyboardView.getVisibility());
+      assertEquals(android.view.View.VISIBLE, promptBar.getVisibility());
+
+      // 3. Typing a custom prompt on the open keyboard routes to promptBar & generates inline on Enter
+      InputConnection activeIc = keyboard.getCurrentInputConnection();
+      assertNotSame(targetIc, activeIc);
+      activeIc.commitText("এটা সুন্দর করে লেখো", 1);
+      assertEquals("এটা সুন্দর করে লেখো", promptBar.getPromptText());
+      activeIc.performEditorAction(EditorInfo.IME_ACTION_DONE);
+
+      assertEquals("Custom[এটা সুন্দর করে লেখো]: Hello broken grammar text", promptBar.getGeneratedResult());
+      assertEquals("Keyboard must stay open during and after generation",
+          android.view.View.VISIBLE, keyboardView.getVisibility());
+      assertEquals(android.view.View.VISIBLE, promptBar.getVisibility());
+
+      // 4. Inserting result commits directly to target editor and keeps Keyboard2View open!
+      promptBar.insertGeneratedResult();
+      assertEquals(1, targetCommits.size());
+      assertEquals("Custom[এটা সুন্দর করে লেখো]: Hello broken grammar text", targetCommits.get(0));
+      assertEquals(android.view.View.GONE, promptBar.getVisibility());
+      assertEquals(android.view.View.VISIBLE, keyboardView.getVisibility());
+    }
+    finally
+    {
+      keyboard.onDestroy();
+    }
+  }
+
+  private static android.widget.TextView findTextViewWithLabel(android.view.View root, String label)
+  {
+    if (root instanceof android.widget.TextView
+        && label.equals(((android.widget.TextView) root).getText().toString()))
+    {
+      return (android.widget.TextView) root;
+    }
+    if (root instanceof android.view.ViewGroup)
+    {
+      android.view.ViewGroup group = (android.view.ViewGroup) root;
+      for (int i = 0; i < group.getChildCount(); i++)
+      {
+        android.widget.TextView match = findTextViewWithLabel(group.getChildAt(i), label);
+        if (match != null) return match;
+      }
+    }
+    return null;
   }
 
   private static boolean containsCandidateWord(List<Candidate> list, String target)

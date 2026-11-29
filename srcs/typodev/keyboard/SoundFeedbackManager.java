@@ -11,10 +11,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class SoundFeedbackManager
 {
@@ -41,7 +40,8 @@ public class SoundFeedbackManager
     }
   }
 
-  private final Map<String, SoundPack> _loadedPacks = new HashMap<>();
+  private final ConcurrentHashMap<String, SoundPack> _loadedPacks = new ConcurrentHashMap<>();
+  private final Set<String> _loadingPacks = Collections.synchronizedSet(new HashSet<String>());
 
   public static SoundFeedbackManager getInstance(Context context)
   {
@@ -293,9 +293,35 @@ public class SoundFeedbackManager
     catch (Throwable ignored) {}
   }
 
+  private SoundPack getCachedOrLoadAsync(String packName)
+  {
+    String key = (packName != null) ? packName.toLowerCase().trim() : "default";
+    if (key.isEmpty() || "system".equals(key))
+    {
+      key = "default";
+    }
+    SoundPack cached = _loadedPacks.get(key);
+    if (cached != null) return cached;
+    if (_loadingPacks.add(key))
+    {
+      final String targetKey = key;
+      new Thread(new Runnable()
+      {
+        @Override
+        public void run()
+        {
+          try { getOrLoadPack(targetKey); }
+          catch (Throwable ignored) {}
+          finally { _loadingPacks.remove(targetKey); }
+        }
+      }, "SoundPackLoader-" + key).start();
+    }
+    return _loadedPacks.get("default");
+  }
+
   private void playPackSound(String packName, KeySoundType type, float volume)
   {
-    SoundPack pack = getOrLoadPack(packName);
+    SoundPack pack = getCachedOrLoadAsync(packName);
     int soundId = 0;
     if (pack != null)
     {

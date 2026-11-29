@@ -26,6 +26,7 @@ public final class SnippetStore
 
   private volatile Context _context;
   private SharedPreferences _prefs;
+  private List<Snippet> _cachedAll = null;
 
   private static boolean isDirectBootLocked(Context context)
   {
@@ -48,6 +49,31 @@ public final class SnippetStore
     }
     catch (RuntimeException ignored) {}
     return _prefs;
+  }
+
+  private List<Snippet> getCachedSnippets()
+  {
+    if (_cachedAll != null) return _cachedAll;
+    SharedPreferences prefs = ensurePrefs();
+    if (prefs == null) return Collections.emptyList();
+    Set<String> ids = prefs.getStringSet(KEY_IDS, Collections.<String>emptySet());
+    List<Snippet> result = new ArrayList<>(ids.size());
+    for (String idStr : ids)
+    {
+      String raw = prefs.getString(KEY_SNIPPET_PREFIX + idStr, null);
+      Snippet s = Snippet.deserialize(raw);
+      if (s != null) result.add(s);
+    }
+    Collections.sort(result, new Comparator<Snippet>()
+    {
+      @Override
+      public int compare(Snippet a, Snippet b)
+      {
+        return a.shortcut.compareToIgnoreCase(b.shortcut);
+      }
+    });
+    _cachedAll = result;
+    return result;
   }
 
   public static synchronized SnippetStore instance(Context context)
@@ -80,6 +106,7 @@ public final class SnippetStore
     ed.putStringSet(KEY_IDS, ids);
     ed.putString(KEY_SNIPPET_PREFIX + snippet.id, snippet.serialize());
     ed.apply();
+    _cachedAll = null;
   }
 
   /** Delete a snippet by id. */
@@ -93,6 +120,7 @@ public final class SnippetStore
     ed.putStringSet(KEY_IDS, ids);
     ed.remove(KEY_SNIPPET_PREFIX + snippetId);
     ed.apply();
+    _cachedAll = null;
   }
 
   /** Retrieve a snippet by ID. Returns null if not found. */
@@ -120,25 +148,7 @@ public final class SnippetStore
   /** Return ALL snippets sorted by shortcut alphabetically. */
   public synchronized List<Snippet> getAll()
   {
-    SharedPreferences prefs = ensurePrefs();
-    if (prefs == null) return Collections.emptyList();
-    Set<String> ids = prefs.getStringSet(KEY_IDS, Collections.<String>emptySet());
-    List<Snippet> result = new ArrayList<>(ids.size());
-    for (String idStr : ids)
-    {
-      String raw = prefs.getString(KEY_SNIPPET_PREFIX + idStr, null);
-      Snippet s = Snippet.deserialize(raw);
-      if (s != null) result.add(s);
-    }
-    Collections.sort(result, new Comparator<Snippet>()
-    {
-      @Override
-      public int compare(Snippet a, Snippet b)
-      {
-        return a.shortcut.compareToIgnoreCase(b.shortcut);
-      }
-    });
-    return result;
+    return new ArrayList<>(getCachedSnippets());
   }
 
   /**
@@ -147,16 +157,14 @@ public final class SnippetStore
   public synchronized List<Snippet> findByExactShortcut(String word)
   {
     if (word == null || word.isEmpty()) return Collections.emptyList();
-    SharedPreferences prefs = ensurePrefs();
-    if (prefs == null) return Collections.emptyList();
+    List<Snippet> all = getCachedSnippets();
+    if (all.isEmpty()) return Collections.emptyList();
     String lower = word.trim().toLowerCase(Locale.ROOT);
     List<Snippet> result = new ArrayList<>();
-    Set<String> ids = prefs.getStringSet(KEY_IDS, Collections.<String>emptySet());
-    for (String idStr : ids)
+    for (int i = 0; i < all.size(); i++)
     {
-      String raw = prefs.getString(KEY_SNIPPET_PREFIX + idStr, null);
-      Snippet s = Snippet.deserialize(raw);
-      if (s != null && s.shortcut.equalsIgnoreCase(lower))
+      Snippet s = all.get(i);
+      if (s.shortcut.equalsIgnoreCase(lower))
         result.add(s);
     }
     return result;
@@ -169,22 +177,28 @@ public final class SnippetStore
   public synchronized List<Snippet> findByShortcutPrefix(String prefix)
   {
     if (prefix == null || prefix.isEmpty()) return Collections.emptyList();
-    SharedPreferences prefs = ensurePrefs();
-    if (prefs == null) return Collections.emptyList();
+    List<Snippet> all = getCachedSnippets();
+    if (all.isEmpty()) return Collections.emptyList();
     String lower = prefix.trim().toLowerCase(Locale.ROOT);
-    List<Snippet> exact = new ArrayList<>();
-    List<Snippet> prefixMatches = new ArrayList<>();
-    Set<String> ids = prefs.getStringSet(KEY_IDS, Collections.<String>emptySet());
-    for (String idStr : ids)
+    List<Snippet> exact = null;
+    List<Snippet> prefixMatches = null;
+    for (int i = 0; i < all.size(); i++)
     {
-      String raw = prefs.getString(KEY_SNIPPET_PREFIX + idStr, null);
-      Snippet s = Snippet.deserialize(raw);
-      if (s == null) continue;
+      Snippet s = all.get(i);
       if (s.shortcut.equalsIgnoreCase(lower))
+      {
+        if (exact == null) exact = new ArrayList<>(2);
         exact.add(s);
+      }
       else if (s.shortcut.startsWith(lower))
+      {
+        if (prefixMatches == null) prefixMatches = new ArrayList<>(4);
         prefixMatches.add(s);
+      }
     }
+    if (exact == null && prefixMatches == null) return Collections.emptyList();
+    if (exact == null) return prefixMatches;
+    if (prefixMatches == null) return exact;
     List<Snippet> result = new ArrayList<>(exact.size() + prefixMatches.size());
     result.addAll(exact);
     result.addAll(prefixMatches);

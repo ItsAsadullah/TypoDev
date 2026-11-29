@@ -29,8 +29,8 @@ android {
     applicationId = "typodev.keyboard"
     minSdk = 21
     targetSdk = 35
-    versionCode = 63
-    versionName = "2.1.7"
+    versionCode = 64
+    versionName = "2.1.8"
   }
 
   androidResources {

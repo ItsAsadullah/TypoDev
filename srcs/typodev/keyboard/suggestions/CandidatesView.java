@@ -62,6 +62,10 @@ public class CandidatesView extends LinearLayout
   /** Text views showing the candidates in [_items]. Text views visibility is
       set to [GONE] when there are less than [TOTAL_CANDIDATES] suggestions. */
   TextView[] _item_views = new TextView[TOTAL_CANDIDATES];
+  private final boolean[] _item_bold = new boolean[MAX_WORD_CANDIDATES];
+  private boolean _lastToggleStateInit = false;
+  private boolean _lastToggleToolsOpen = false;
+  private int _lastToggleTextColor = 0;
 
   View _dictionary_switch_button;
   boolean should_show_dictionary_switch = false;
@@ -503,9 +507,14 @@ public class CandidatesView extends LinearLayout
   {
     if (_btn_toolbar_toggle == null) return;
     boolean isToolsOpen = (_keyboard2 != null && _keyboard2.isToolsPaneVisible());
+    if (_lastToggleStateInit && _lastToggleToolsOpen == isToolsOpen)
+    {
+      return;
+    }
     CustomThemeStore store = CustomThemeStore.instance(getContext());
-    int textColor = store.isCustomThemeActive(_config) ? store.getSuggestionTextColor() : Color.WHITE;
-    if (!store.isCustomThemeActive(_config))
+    boolean isCustom = store.isCustomThemeActive(_config);
+    int textColor = isCustom ? store.getSuggestionTextColor() : Color.WHITE;
+    if (!isCustom)
     {
       try
       {
@@ -515,6 +524,14 @@ public class CandidatesView extends LinearLayout
       }
       catch (Throwable ignored) {}
     }
+
+    if (_lastToggleStateInit && _lastToggleToolsOpen == isToolsOpen && _lastToggleTextColor == textColor)
+    {
+      return;
+    }
+    _lastToggleStateInit = true;
+    _lastToggleToolsOpen = isToolsOpen;
+    _lastToggleTextColor = textColor;
 
     if (isToolsOpen)
     {
@@ -1040,8 +1057,7 @@ public class CandidatesView extends LinearLayout
         _toolbar_open = false;
       }
     }
-    updateMagicButtonVisibility();
-    updateClipboardSuggestionChip();
+    updateClipboardSuggestionChip(false);
     update_view_visibility(_has_suggestions);
   }
 
@@ -1172,68 +1188,86 @@ public class CandidatesView extends LinearLayout
       _toolbar_open = true;
       _userManuallyToggled = false;
     }
-    for (int i = 0; i < MAX_WORD_CANDIDATES; i++)
-      _items[i] = (i < s_count) ? s.suggestions[i] : null;
-    _items[MAX_WORD_CANDIDATES] = s.emoji_suggestion;
+    boolean isAvro = s.isAvroBanglishActive();
+    boolean highlightFirst = s.should_autocorrect || s.isCalculatorActive() || s.isAlgebraActive();
 
     for (int i = 0; i < MAX_WORD_CANDIDATES; i++)
     {
+      String nextItem = (i < s_count) ? s.suggestions[i] : null;
+      String prevItem = _items[i];
+      _items[i] = nextItem;
       TextView v = _item_views[i];
       if (v == null) continue;
-      if (_items[i] != null)
+      if (nextItem != null)
       {
-        v.setText(_items[i]);
-        v.setEllipsize(null); // Never truncate words like Knowledge with ellipsis
-        boolean isAvro = s.isAvroBanglishActive();
-        if (isAvro ? (i == 1) : (i == 0 && (s.should_autocorrect || s.isCalculatorActive() || s.isAlgebraActive())))
+        if (!nextItem.equals(prevItem))
         {
-          v.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+          v.setText(nextItem);
         }
-        else
+        if (v.getEllipsize() != null)
         {
-          v.setTypeface(android.graphics.Typeface.DEFAULT);
+          v.setEllipsize(null); // Never truncate words like Knowledge with ellipsis
+        }
+        boolean wantBold = isAvro ? (i == 1) : (i == 0 && highlightFirst);
+        if (_item_bold[i] != wantBold)
+        {
+          _item_bold[i] = wantBold;
+          v.setTypeface(wantBold ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
         }
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)v.getLayoutParams();
-        if (lp != null)
+        if (lp != null && (lp.width != ViewGroup.LayoutParams.WRAP_CONTENT || lp.weight != 0.0f))
         {
           lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
           lp.weight = 0.0f;
           v.setLayoutParams(lp);
         }
-        v.setVisibility(View.VISIBLE);
+        if (v.getVisibility() != View.VISIBLE)
+        {
+          v.setVisibility(View.VISIBLE);
+        }
       }
       else
       {
-        v.setVisibility(View.GONE);
+        if (v.getVisibility() != View.GONE)
+        {
+          v.setVisibility(View.GONE);
+        }
       }
     }
 
+    String prevEmoji = _items[MAX_WORD_CANDIDATES];
+    _items[MAX_WORD_CANDIDATES] = s.emoji_suggestion;
     if (_emoji_view != null)
     {
-      if (_items[MAX_WORD_CANDIDATES] != null)
+      if (s.emoji_suggestion != null)
       {
-        _emoji_view.setText(_items[MAX_WORD_CANDIDATES]);
-        _emoji_view.setVisibility(View.VISIBLE);
+        if (!s.emoji_suggestion.equals(prevEmoji))
+        {
+          _emoji_view.setText(s.emoji_suggestion);
+        }
+        if (_emoji_view.getVisibility() != View.VISIBLE)
+        {
+          _emoji_view.setVisibility(View.VISIBLE);
+        }
       }
-      else
+      else if (_emoji_view.getVisibility() != View.GONE)
       {
         _emoji_view.setVisibility(View.GONE);
       }
     }
 
-    if (_suggestions_scroll != null)
+    if (_suggestions_scroll != null && _suggestions_scroll.getScrollX() != 0)
     {
       _suggestions_scroll.scrollTo(0, 0);
     }
 
+    updateClipboardSuggestionChip(false);
     update_view_visibility(_has_suggestions);
-    updateMagicButtonVisibility();
-    updateClipboardSuggestionChip();
 
-    update_lang_name_view();
-
-    if (_dictionary_switch_button != null) _dictionary_switch_button.setVisibility(View.GONE);
-    if (_lang_name_view != null) _lang_name_view.setVisibility(View.GONE);
+    if (_dictionary_switch_button != null && _dictionary_switch_button.getVisibility() != View.GONE)
+      _dictionary_switch_button.setVisibility(View.GONE);
+    if (_lang_name_view != null && _lang_name_view.getVisibility() != View.GONE)
+      _lang_name_view.setVisibility(View.GONE);
   }
 
   void clear_candidates()
@@ -1242,10 +1276,10 @@ public class CandidatesView extends LinearLayout
     for (int i = 0; i < TOTAL_CANDIDATES; i++)
     {
       _items[i] = null;
-      if (_item_views[i] != null)
+      if (_item_views[i] != null && _item_views[i].getVisibility() != View.GONE)
         _item_views[i].setVisibility(View.GONE);
     }
-    if (_suggestions_scroll != null)
+    if (_suggestions_scroll != null && _suggestions_scroll.getScrollX() != 0)
     {
       _suggestions_scroll.scrollTo(0, 0);
     }
@@ -1259,9 +1293,8 @@ public class CandidatesView extends LinearLayout
     {
       _toolbar_open = false;
     }
+    updateClipboardSuggestionChip(false);
     update_view_visibility(false);
-    updateMagicButtonVisibility();
-    updateClipboardSuggestionChip();
   }
 
   public void refresh_config(Config config)
@@ -1386,6 +1419,7 @@ public class CandidatesView extends LinearLayout
       // Toolbar toggle button
       if (_btn_toolbar_toggle != null)
       {
+        _lastToggleStateInit = false;
         updateToggleIconState();
       }
 
@@ -1761,6 +1795,11 @@ public class CandidatesView extends LinearLayout
 
   public void updateClipboardSuggestionChip()
   {
+    updateClipboardSuggestionChip(true);
+  }
+
+  private void updateClipboardSuggestionChip(boolean updateVisibilityWhenHidden)
+  {
     if (_clipboard_suggestion_container == null) return;
 
     if (_is_voice_typing_active || (_keyboard2 != null && _keyboard2.isToolsPaneVisible())
@@ -1768,7 +1807,8 @@ public class CandidatesView extends LinearLayout
         || (_autofill_scroll != null && _autofill_scroll.getVisibility() == View.VISIBLE)
         || (_config != null && _config.editor_config.is_password))
     {
-      _clipboard_suggestion_container.setVisibility(View.GONE);
+      if (_clipboard_suggestion_container.getVisibility() != View.GONE)
+        _clipboard_suggestion_container.setVisibility(View.GONE);
       return;
     }
 
@@ -1824,11 +1864,18 @@ public class CandidatesView extends LinearLayout
     }
     else
     {
+      boolean wasVisible = (_clipboard_suggestion_container.getVisibility() == View.VISIBLE);
       _activeClipboardSuggestion = null;
       _activeClipboardImage = null;
-      removeCallbacks(_clipTimeout);
-      _clipboard_suggestion_container.setVisibility(View.GONE);
-      update_view_visibility(_has_suggestions);
+      if (wasVisible)
+      {
+        removeCallbacks(_clipTimeout);
+        _clipboard_suggestion_container.setVisibility(View.GONE);
+      }
+      if (updateVisibilityWhenHidden)
+      {
+        update_view_visibility(_has_suggestions);
+      }
     }
   }
 
@@ -1992,6 +2039,7 @@ public class CandidatesView extends LinearLayout
       if (_items[i] != null)
       {
         v.setText(_items[i]);
+        _item_bold[i] = true;
         v.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)v.getLayoutParams();
         if (lp != null)

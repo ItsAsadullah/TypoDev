@@ -273,33 +273,37 @@ public class EnglishGrammarEngine
     }
 
     // 3. Ordinal & Superscript Suggestions (e.g. "3rd" -> "3rd", "3ʳᵈ", and fixes "2rd" -> "2nd")
-    Matcher ordMatcher = ORDINAL_PATTERN.matcher(raw);
-    if (ordMatcher.matches())
+    char firstCh = raw.charAt(0);
+    if (firstCh >= '0' && firstCh <= '9')
     {
-      String num = ordMatcher.group(1);
-      String validSuffix = expectedOrdinalSuffix(num);
-      String supSuffix = _superscriptMap.get(validSuffix);
-      if (supSuffix != null)
+      Matcher ordMatcher = ORDINAL_PATTERN.matcher(raw);
+      if (ordMatcher.matches())
       {
-        candidates.add(new Candidate(num + supSuffix, Candidate.Source.CODE_SNIPPET, 248, 0, 1.0f));
-      }
-      candidates.add(new Candidate(num + validSuffix, Candidate.Source.CORE_LEXICON, 240, 0, 1.0f));
-    }
-    else
-    {
-      Matcher prefixMatcher = ORDINAL_PREFIX_PATTERN.matcher(raw);
-      if (prefixMatcher.matches())
-      {
-        String num = prefixMatcher.group(1);
-        char ch = Character.toLowerCase(prefixMatcher.group(2).charAt(0));
+        String num = ordMatcher.group(1);
         String validSuffix = expectedOrdinalSuffix(num);
-        String fullSuffix = (validSuffix.charAt(0) == ch) ? validSuffix : null;
-
-        if (fullSuffix != null)
+        String supSuffix = _superscriptMap.get(validSuffix);
+        if (supSuffix != null)
         {
-          String sup = _superscriptMap.get(fullSuffix);
-          if (sup != null) candidates.add(new Candidate(num + sup, Candidate.Source.CODE_SNIPPET, 246, 0, 1.0f));
-          candidates.add(new Candidate(num + fullSuffix, Candidate.Source.CORE_LEXICON, 240, 0, 1.0f));
+          candidates.add(new Candidate(num + supSuffix, Candidate.Source.CODE_SNIPPET, 248, 0, 1.0f));
+        }
+        candidates.add(new Candidate(num + validSuffix, Candidate.Source.CORE_LEXICON, 240, 0, 1.0f));
+      }
+      else
+      {
+        Matcher prefixMatcher = ORDINAL_PREFIX_PATTERN.matcher(raw);
+        if (prefixMatcher.matches())
+        {
+          String num = prefixMatcher.group(1);
+          char ch = Character.toLowerCase(prefixMatcher.group(2).charAt(0));
+          String validSuffix = expectedOrdinalSuffix(num);
+          String fullSuffix = (validSuffix.charAt(0) == ch) ? validSuffix : null;
+
+          if (fullSuffix != null)
+          {
+            String sup = _superscriptMap.get(fullSuffix);
+            if (sup != null) candidates.add(new Candidate(num + sup, Candidate.Source.CODE_SNIPPET, 246, 0, 1.0f));
+            candidates.add(new Candidate(num + fullSuffix, Candidate.Source.CORE_LEXICON, 240, 0, 1.0f));
+          }
         }
       }
     }

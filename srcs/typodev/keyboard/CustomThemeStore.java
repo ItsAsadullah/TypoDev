@@ -104,17 +104,22 @@ public class CustomThemeStore
   public static final int DRACULA_SUGGESTION_CHIP_BG = 0xFF343746;
   public static final int DRACULA_SUGGESTION_TEXT_COLOR = 0xFF50FA7B;
 
-  private static CustomThemeStore sInstance;
+  private static volatile CustomThemeStore sInstance;
   private final Context _context;
   private final SharedPreferences _prefs;
 
-  public static synchronized CustomThemeStore instance(Context context)
+  public static CustomThemeStore instance(Context context)
   {
-    if (sInstance == null)
+    CustomThemeStore cur = sInstance;
+    if (cur != null) return cur;
+    synchronized (CustomThemeStore.class)
     {
-      sInstance = new CustomThemeStore(context.getApplicationContext());
+      if (sInstance == null)
+      {
+        sInstance = new CustomThemeStore(context.getApplicationContext());
+      }
+      return sInstance;
     }
-    return sInstance;
   }
 
   private CustomThemeStore(Context context)

@@ -47,32 +47,41 @@ public class UserVocabularyStore
     }
   }
 
-  private static UserVocabularyStore _instance;
+  private static volatile UserVocabularyStore _instance;
 
-  public static synchronized UserVocabularyStore instance(Context context)
+  public static UserVocabularyStore instance(Context context)
   {
-    if (_instance == null)
+    UserVocabularyStore cur = _instance;
+    if (cur != null && cur._loaded && (context == null || cur._context != null))
     {
-      _instance = new UserVocabularyStore(context != null ? context.getApplicationContext() : null);
+      return cur;
     }
-    else if (context != null)
+    synchronized (UserVocabularyStore.class)
     {
-      if (_instance._context == null)
+      if (_instance == null)
       {
-        _instance._context = context.getApplicationContext();
+        _instance = new UserVocabularyStore(context != null ? context.getApplicationContext() : null);
       }
-      if (!_instance._loaded)
+      else if (context != null)
       {
-        _instance.initIfUnlocked();
+        if (_instance._context == null)
+        {
+          _instance._context = context.getApplicationContext();
+        }
+        if (!_instance._loaded)
+        {
+          _instance.initIfUnlocked();
+        }
       }
+      return _instance;
     }
-    return _instance;
   }
 
   private volatile Context _context;
   private volatile boolean _loaded = false;
   private final ConcurrentHashMap<String, WordStats> _words = new ConcurrentHashMap<>();
   private final ExecutorService _ioExecutor = Executors.newSingleThreadExecutor();
+  private final java.util.concurrent.atomic.AtomicBoolean _saveQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
   private volatile boolean _learningEnabled = true;
 
   private static boolean isDirectBootLocked(Context context)
@@ -241,39 +250,41 @@ public class UserVocabularyStore
     }
     if (!_loaded) initIfUnlocked();
 
+    if (_words.isEmpty()) return Collections.emptyList();
+
     String cleanPrefix = prefix.trim().toLowerCase(Locale.ROOT);
     int pLen = cleanPrefix.length();
     long now = System.currentTimeMillis();
 
-    List<Candidate> results = new ArrayList<>();
-    for (WordStats ws : _words.values())
+    List<Candidate> results = null;
+    for (Map.Entry<String, WordStats> entry : _words.entrySet())
     {
+      if (!entry.getKey().startsWith(cleanPrefix)) continue;
+      WordStats ws = entry.getValue();
       if ((ws.frequency <= 0 && !ws.isUserAdded) || isSkipLearningWord(ws.word)) continue;
-      String wLower = ws.word.toLowerCase(Locale.ROOT);
-      if (wLower.startsWith(cleanPrefix))
+
+      int scaledFreq = Math.min(255, ws.frequency * 25 + (ws.isUserAdded ? 60 : 0));
+      float matchRatio = (float) pLen / (float) ws.word.length();
+      Candidate c = new Candidate(ws.word, Candidate.Source.PERSONAL, scaledFreq, 0, matchRatio);
+
+      // Recency score (decay: 1.0 within 1h, 0.7 within 1d, 0.4 within 1w, 0.1 older)
+      long ageMs = now - ws.lastUsedTime;
+      if (ageMs < 3600000L) c.recencyScore = 1.0f;
+      else if (ageMs < 86400000L) c.recencyScore = 0.7f;
+      else if (ageMs < 604800000L) c.recencyScore = 0.4f;
+      else c.recencyScore = 0.1f;
+
+      // Rejection penalty
+      if (ws.rejections > 0)
       {
-        int scaledFreq = Math.min(255, ws.frequency * 25 + (ws.isUserAdded ? 60 : 0));
-        float matchRatio = (float) pLen / (float) ws.word.length();
-        Candidate c = new Candidate(ws.word, Candidate.Source.PERSONAL, scaledFreq, 0, matchRatio);
-
-        // Recency score (decay: 1.0 within 1h, 0.7 within 1d, 0.4 within 1w, 0.1 older)
-        long ageMs = now - ws.lastUsedTime;
-        if (ageMs < 3600000L) c.recencyScore = 1.0f;
-        else if (ageMs < 86400000L) c.recencyScore = 0.7f;
-        else if (ageMs < 604800000L) c.recencyScore = 0.4f;
-        else c.recencyScore = 0.1f;
-
-        // Rejection penalty
-        if (ws.rejections > 0)
-        {
-          c.rejectionPenalty = Math.min(1.0f, (float) ws.rejections / (1.0f + ws.frequency));
-        }
-
-        results.add(c);
+        c.rejectionPenalty = Math.min(1.0f, (float) ws.rejections / (1.0f + ws.frequency));
       }
+
+      if (results == null) results = new ArrayList<>(Math.min(maxResults * 2, 16));
+      results.add(c);
     }
 
-    return results;
+    return (results != null) ? results : Collections.<Candidate>emptyList();
   }
 
   public float getRejectionPenalty(String word)
@@ -340,11 +351,13 @@ public class UserVocabularyStore
   private void scheduleSave()
   {
     if (_context == null || isDirectBootLocked(_context)) return;
+    if (!_saveQueued.compareAndSet(false, true)) return;
     _ioExecutor.execute(new Runnable()
     {
       @Override
       public void run()
       {
+        _saveQueued.set(false);
         saveToDisk();
       }
     });

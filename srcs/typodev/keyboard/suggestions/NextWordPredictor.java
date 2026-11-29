@@ -696,47 +696,68 @@ public class NextWordPredictor
 
   public synchronized void learn(String prevWord, String nextWord)
   {
-    learnPhrase(prevWord, nextWord);
+    SharedPreferences.Editor batch = beginBatchEdit();
+    learnPhrase(prevWord, nextWord, batch);
+    if (batch != null) batch.apply();
   }
 
   public synchronized void learn(String context, String prevWord, String nextWord)
   {
+    SharedPreferences.Editor batch = beginBatchEdit();
     if (context != null && !context.isEmpty())
     {
-      learnPhrase(context, nextWord);
+      learnPhrase(context, nextWord, batch);
     }
     if (prevWord != null && !prevWord.isEmpty())
     {
-      learnPhrase(prevWord, nextWord);
+      learnPhrase(prevWord, nextWord, batch);
     }
+    if (batch != null) batch.apply();
   }
 
   /**
-   * Learns transitions across 2-word, 3-word, and 4-word sequences.
+   * Learns transitions across 2-word, 3-word, and 4-word sequences,
+   * batching all SharedPreferences updates into a single commit.
    */
   public synchronized void learnSequence(List<String> words)
   {
     if (words == null || words.size() < 2) return;
+    if (_context != null && !UserVocabularyStore.instance(_context).isLearningEnabled()) return;
+    SharedPreferences.Editor batch = beginBatchEdit();
     int len = words.size();
     for (int i = 1; i < len; i++)
     {
       String nextWord = words.get(i);
       String prevWord = words.get(i - 1);
 
-      learnPhrase(prevWord, nextWord);
+      learnPhrase(prevWord, nextWord, batch);
 
       if (i >= 2)
       {
         String prevPrevWord = words.get(i - 2);
-        learnPhrase(prevPrevWord + " " + prevWord, nextWord);
+        learnPhrase(prevPrevWord + " " + prevWord, nextWord, batch);
       }
 
       if (i >= 3)
       {
         String prev3Word = words.get(i - 3);
         String prev2Word = words.get(i - 2);
-        learnPhrase(prev3Word + " " + prev2Word + " " + prevWord, nextWord);
+        learnPhrase(prev3Word + " " + prev2Word + " " + prevWord, nextWord, batch);
       }
+    }
+    if (batch != null) batch.apply();
+  }
+
+  private SharedPreferences.Editor beginBatchEdit()
+  {
+    if (_context == null || isDirectBootLocked(_context)) return null;
+    try
+    {
+      return _context.getSharedPreferences(PREF_LEARNED_BIGRAMS, Context.MODE_PRIVATE).edit();
+    }
+    catch (Exception ignored)
+    {
+      return null;
     }
   }
 
@@ -768,7 +789,7 @@ public class NextWordPredictor
     return true;
   }
 
-  private void learnPhrase(String trigger, String nextWord)
+  private void learnPhrase(String trigger, String nextWord, SharedPreferences.Editor batchEditor)
   {
     if (trigger == null || nextWord == null) return;
     if (_context != null && !UserVocabularyStore.instance(_context).isLearningEnabled()) return;
@@ -791,7 +812,7 @@ public class NextWordPredictor
       list.remove(list.size() - 1);
     }
 
-    if (_context != null)
+    if (batchEditor != null)
     {
       try
       {
@@ -801,10 +822,7 @@ public class NextWordPredictor
           if (i > 0) sb.append(",");
           sb.append(list.get(i));
         }
-        _context.getSharedPreferences(PREF_LEARNED_BIGRAMS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(cleanTrigger, sb.toString())
-            .apply();
+        batchEditor.putString(cleanTrigger, sb.toString());
       }
       catch (Exception ignored) {}
     }

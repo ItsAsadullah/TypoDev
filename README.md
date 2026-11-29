@@ -14,7 +14,7 @@
 ## Download & Install
 
 - **Latest Stable Release:** [**Download TypoDev APK (GitHub Releases)**](https://github.com/ItsAsadullah/TypoDev/releases/latest)
-- **Direct APK (`v2.1.7`):** [`TypoDev-2.1.7-release.apk`](https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.7/TypoDev-2.1.7-release.apk)
+- **Direct APK (`v2.1.8`):** [`TypoDev-2.1.8-release.apk`](https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.8/TypoDev-2.1.8-release.apk)
 - **Supported Architectures:** Universal APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) for Android 5.0 (Lollipop) through Android 15+.
 - **In-App Updates:** Starting from `v2.1.7`, TypoDev includes a built-in GitHub Release update checker (**Settings → About → Check for Updates**).
 

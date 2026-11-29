@@ -15,20 +15,38 @@ import android.widget.TextView;
 
 /** Uses the bundled Kalpurush only for Bengali runs; other scripts and icons keep their fonts. */
 public final class BanglaFont {
-  private static Typeface regular;
-  private static Typeface bold;
+  private static volatile Typeface regular;
+  private static volatile Typeface bold;
+  private static final ThreadLocal<Paint> SCRATCH_PAINT = new ThreadLocal<Paint>() {
+    @Override protected Paint initialValue() { return new Paint(); }
+  };
+  private static final ViewGroup.OnHierarchyChangeListener HIERARCHY_LISTENER =
+      new ViewGroup.OnHierarchyChangeListener() {
+        @Override public void onChildViewAdded(View parent, View child) {
+          applyTree(child);
+        }
+        @Override public void onChildViewRemoved(View parent, View child) {}
+      };
   private BanglaFont() {}
 
-  public static synchronized Typeface get(Context context) {
-    if (regular == null) regular = Typeface.createFromAsset(context.getAssets(), "fonts/kalpurush.ttf");
-    return regular;
+  public static Typeface get(Context context) {
+    Typeface tf = regular;
+    if (tf != null) return tf;
+    synchronized (BanglaFont.class) {
+      if (regular == null) regular = Typeface.createFromAsset(context.getAssets(), "fonts/kalpurush.ttf");
+      return regular;
+    }
   }
 
-  private static synchronized Typeface getForStyle(Typeface base, int style) {
+  private static Typeface getForStyle(Typeface base, int style) {
     if (style == Typeface.NORMAL || style == 0) return base;
     if (style == Typeface.BOLD && base == regular) {
-      if (bold == null) bold = Typeface.create(base, Typeface.BOLD);
-      return bold;
+      Typeface b = bold;
+      if (b != null) return b;
+      synchronized (BanglaFont.class) {
+        if (bold == null) bold = Typeface.create(base, Typeface.BOLD);
+        return bold;
+      }
     }
     return Typeface.create(base, style);
   }
@@ -42,7 +60,8 @@ public final class BanglaFont {
   /** Never mutate a shared theme Paint: the next key may be Latin or an icon. */
   public static Paint forText(Context context, Paint original, CharSequence text) {
     if (!containsBengali(text)) return original;
-    Paint paint = new Paint(original);
+    Paint paint = SCRATCH_PAINT.get();
+    paint.set(original);
     int style = original.getTypeface() == null ? Typeface.NORMAL : original.getTypeface().getStyle();
     paint.setTypeface(getForStyle(get(context), style));
     return paint;
@@ -109,29 +128,23 @@ public final class BanglaFont {
   }
 
   private static void applyTree(View root) {
+    if (root == null) return;
     if (root instanceof TextView) apply((TextView)root);
     if (root instanceof ViewGroup) {
       ViewGroup group = (ViewGroup)root;
+      if (group.getTag(R.id.bangla_font_bound) == null) {
+        group.setTag(R.id.bangla_font_bound, Boolean.TRUE);
+        group.setOnHierarchyChangeListener(HIERARCHY_LISTENER);
+      }
       for (int i = 0; i < group.getChildCount(); i++) applyTree(group.getChildAt(i));
     }
   }
 
-  /** Also covers dynamically added suggestions, clipboard and AI panels. */
+  /** Also covers dynamically added suggestions, clipboard and AI panels without per-layout tree walks. */
   public static void install(View root) {
-    applyTree(root);
+    if (root == null) return;
     if (root.getTag(R.id.bangla_font_root) != null) return;
     root.setTag(R.id.bangla_font_root, Boolean.TRUE);
-    View.OnAttachStateChangeListener lifecycle = new View.OnAttachStateChangeListener() {
-      private final android.view.ViewTreeObserver.OnGlobalLayoutListener listener = () -> applyTree(root);
-      @Override public void onViewAttachedToWindow(View v) {
-        applyTree(root);
-        v.getViewTreeObserver().addOnGlobalLayoutListener(listener);
-      }
-      @Override public void onViewDetachedFromWindow(View v) {
-        v.getViewTreeObserver().removeOnGlobalLayoutListener(listener);
-      }
-    };
-    root.addOnAttachStateChangeListener(lifecycle);
-    if (root.isAttachedToWindow()) lifecycle.onViewAttachedToWindow(root);
+    applyTree(root);
   }
 }

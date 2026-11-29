@@ -270,9 +270,12 @@ public class PinnedClipboardStore
   }
   public synchronized List<typodev.keyboard.suggestions.Candidate> queryShortcutCandidates(String prefix, int limit) {
     ensureLoaded();
-    List<typodev.keyboard.suggestions.Candidate> result = new ArrayList<>();
+    if (_shortcuts.isEmpty() || prefix == null || prefix.length() < 2 || limit <= 0) {
+      return Collections.emptyList();
+    }
     String key = normalizeShortcut(prefix);
-    if (key.length() < 2 || limit <= 0) return result;
+    if (key.length() < 2) return Collections.emptyList();
+    List<typodev.keyboard.suggestions.Candidate> result = new ArrayList<>();
     List<String> matches = new ArrayList<>();
     if (_shortcuts.containsKey(key)) matches.add(_shortcuts.get(key));
     for (java.util.Map.Entry<String, String> entry : _shortcuts.entrySet())
