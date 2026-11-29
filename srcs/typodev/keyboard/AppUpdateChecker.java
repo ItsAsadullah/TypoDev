@@ -37,6 +37,12 @@ public final class AppUpdateChecker
       "https://api.github.com/repos/ItsAsadullah/TypoDev/releases/latest";
   public static final String GITHUB_RELEASES_WEB =
       "https://github.com/ItsAsadullah/TypoDev/releases/latest";
+  public static final String GITHUB_RELEASES_RAW_MANIFEST =
+      "https://raw.githubusercontent.com/ItsAsadullah/TypoDev/master/releases/latest.json";
+  private static final String GITHUB_TAG_PREFIX =
+      "https://github.com/ItsAsadullah/TypoDev/releases/tag/";
+  private static final String GITHUB_DOWNLOAD_PREFIX =
+      "https://github.com/ItsAsadullah/TypoDev/releases/download/";
 
   private static final String PREF_LAST_CHECK_MS = "app_update_last_check_ms";
   private static final String PREF_SKIPPED_VERSION = "app_update_skipped_version";
@@ -67,7 +73,7 @@ public final class AppUpdateChecker
 
   public static String getCurrentVersionName(Context context)
   {
-    if (context == null) return "2.1.8";
+    if (context == null) return "2.1.9";
     try
     {
       PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
@@ -77,7 +83,7 @@ public final class AppUpdateChecker
       }
     }
     catch (Throwable ignored) {}
-    return "2.1.8";
+    return "2.1.9";
   }
 
   public static String normalizeVersion(String raw)
@@ -136,6 +142,86 @@ public final class AppUpdateChecker
     }
   }
 
+  public static String buildDefaultApkUrl(String tagName)
+  {
+    if (tagName == null) return GITHUB_RELEASES_WEB;
+    String cleanTag = tagName.trim();
+    String ver = normalizeVersion(cleanTag);
+    if (cleanTag.isEmpty() || ver.isEmpty()) return GITHUB_RELEASES_WEB;
+    return GITHUB_DOWNLOAD_PREFIX + cleanTag + "/TypoDev-" + ver + "-release.apk";
+  }
+
+  public static ReleaseInfo parseReleaseFromRedirectUrl(String locationUrl)
+  {
+    if (locationUrl == null || locationUrl.trim().isEmpty()) return null;
+    String clean = locationUrl.trim();
+    int queryIdx = clean.indexOf('?');
+    if (queryIdx >= 0) clean = clean.substring(0, queryIdx);
+    int hashIdx = clean.indexOf('#');
+    if (hashIdx >= 0) clean = clean.substring(0, hashIdx);
+    while (clean.endsWith("/"))
+    {
+      clean = clean.substring(0, clean.length() - 1);
+    }
+
+    String marker = "/releases/tag/";
+    int idx = clean.indexOf(marker);
+    if (idx < 0) return null;
+    String rawTag = clean.substring(idx + marker.length()).trim();
+    int slashIdx = rawTag.indexOf('/');
+    if (slashIdx >= 0) rawTag = rawTag.substring(0, slashIdx).trim();
+    if (rawTag.isEmpty()) return null;
+
+    String version = normalizeVersion(rawTag);
+    if (version.isEmpty()) return null;
+
+    String pageUrl = GITHUB_TAG_PREFIX + rawTag;
+    String apkUrl = buildDefaultApkUrl(rawTag);
+    return new ReleaseInfo(version, "TypoDev " + version, "", apkUrl, pageUrl);
+  }
+
+  public static ReleaseInfo selectBestRelease(ReleaseInfo a, ReleaseInfo b)
+  {
+    if (a == null) return b;
+    if (b == null) return a;
+    if (isNewerVersion(b.version, a.version)) return b;
+    if (isNewerVersion(a.version, b.version)) return a;
+
+    // Same version: merge richest title, notes, and direct APK URL.
+    String title = pickRicherTitle(a.title, b.title, a.version);
+    String notes = (b.notes != null && b.notes.length() > (a.notes != null ? a.notes.length() : 0))
+        ? b.notes : (a.notes != null ? a.notes : "");
+    String downloadUrl = pickBestDownloadUrl(a.downloadUrl, b.downloadUrl);
+    String pageUrl = (a.releasePageUrl != null && !a.releasePageUrl.isEmpty()
+        && !GITHUB_RELEASES_WEB.equals(a.releasePageUrl))
+        ? a.releasePageUrl
+        : (b.releasePageUrl != null && !b.releasePageUrl.isEmpty() ? b.releasePageUrl : GITHUB_RELEASES_WEB);
+    return new ReleaseInfo(a.version, title, notes, downloadUrl, pageUrl);
+  }
+
+  private static String pickRicherTitle(String a, String b, String version)
+  {
+    String fallback = "TypoDev " + version;
+    if (b != null && !b.trim().isEmpty() && !b.trim().equals(fallback) && !b.trim().equals("TypoDev v" + version))
+    {
+      return b.trim();
+    }
+    if (a != null && !a.trim().isEmpty()) return a.trim();
+    if (b != null && !b.trim().isEmpty()) return b.trim();
+    return fallback;
+  }
+
+  private static String pickBestDownloadUrl(String a, String b)
+  {
+    boolean aApk = a != null && a.toLowerCase(java.util.Locale.ROOT).endsWith(".apk");
+    boolean bApk = b != null && b.toLowerCase(java.util.Locale.ROOT).endsWith(".apk");
+    if (bApk) return b;
+    if (aApk) return a;
+    if (b != null && !b.isEmpty()) return b;
+    if (a != null && !a.isEmpty()) return a;
+    return GITHUB_RELEASES_WEB;
+  }
+
   public static ReleaseInfo parseLatestReleaseJson(String jsonText)
   {
     if (jsonText == null || jsonText.trim().isEmpty()) return null;
@@ -154,12 +240,12 @@ public final class AppUpdateChecker
       if (title.isEmpty()) title = "TypoDev v" + version;
 
       String body = obj.optString("body", "").trim();
-      String htmlUrl = obj.optString("html_url", GITHUB_RELEASES_WEB).trim();
-      if (htmlUrl.isEmpty()) htmlUrl = GITHUB_RELEASES_WEB;
+      String htmlUrl = obj.optString("html_url", "").trim();
+      if (htmlUrl.isEmpty()) htmlUrl = GITHUB_TAG_PREFIX + tagName;
 
-      String apkUrl = "";
+      String apkUrl = obj.optString("download_url", "").trim();
       JSONArray assets = obj.optJSONArray("assets");
-      if (assets != null)
+      if (apkUrl.isEmpty() && assets != null)
       {
         for (int i = 0; i < assets.length(); i++)
         {
@@ -174,7 +260,7 @@ public final class AppUpdateChecker
           }
         }
       }
-      if (apkUrl.isEmpty()) apkUrl = htmlUrl;
+      if (apkUrl.isEmpty()) apkUrl = buildDefaultApkUrl(tagName);
       return new ReleaseInfo(version, title, body, apkUrl, htmlUrl);
     }
     catch (Exception e)
@@ -227,33 +313,22 @@ public final class AppUpdateChecker
       @Override
       public void run()
       {
-        HttpURLConnection conn = null;
         try
         {
-          conn = (HttpURLConnection) new URL(GITHUB_RELEASES_API).openConnection();
-          conn.setRequestMethod("GET");
-          conn.setRequestProperty("Accept", "application/vnd.github+json");
-          conn.setRequestProperty("User-Agent", "TypoDev-Keyboard/" + currentVersion);
-          conn.setConnectTimeout(6000);
-          conn.setReadTimeout(8000);
-
-          int code = conn.getResponseCode();
-          if (code != 200)
-          {
-            if (manual)
-            {
-              postToast(activity, "Could not check updates (HTTP " + code + ")");
-            }
-            return;
-          }
-
-          String json = readStream(conn.getInputStream());
-          final ReleaseInfo release = parseLatestReleaseJson(json);
+          final ReleaseInfo release = fetchLatestRelease(currentVersion);
           if (release == null)
           {
             if (manual)
             {
-              postToast(activity, "You are on the latest version (v" + currentVersion + ")");
+              postToast(activity, "Could not check updates automatically. Opening releases page...");
+              _mainHandler.post(new Runnable()
+              {
+                @Override
+                public void run()
+                {
+                  openUrlSafely(activity, GITHUB_RELEASES_WEB);
+                }
+              });
             }
             return;
           }
@@ -301,12 +376,114 @@ public final class AppUpdateChecker
             });
           }
         }
-        finally
-        {
-          if (conn != null) conn.disconnect();
-        }
       }
     });
+  }
+
+  private static ReleaseInfo fetchLatestRelease(String currentVersion)
+  {
+    // 1) Rate-limit-free GitHub web /releases/latest redirect (never hits api.github.com 60/hr IP limit).
+    ReleaseInfo redirectInfo = fetchViaWebRedirect(currentVersion);
+
+    // 2) Rate-limit-free CDN manifest for rich release notes & exact APK URL.
+    ReleaseInfo manifestInfo = fetchViaRawManifest(currentVersion);
+
+    ReleaseInfo best = selectBestRelease(redirectInfo, manifestInfo);
+
+    // 3) Best-effort GitHub REST API fallback/enrichment ONLY if needed.
+    //    If api.github.com returns HTTP 403 (IP rate limit), ignore it and keep `best`.
+    boolean needsApi = (best == null)
+        || (isNewerVersion(best.version, currentVersion)
+            && (best.notes == null || best.notes.trim().isEmpty()));
+    if (needsApi)
+    {
+      ReleaseInfo apiInfo = fetchViaGitHubApi(currentVersion);
+      best = selectBestRelease(best, apiInfo);
+    }
+    return best;
+  }
+
+  private static ReleaseInfo fetchViaWebRedirect(String currentVersion)
+  {
+    HttpURLConnection conn = null;
+    try
+    {
+      conn = (HttpURLConnection) new URL(GITHUB_RELEASES_WEB).openConnection();
+      conn.setRequestMethod("HEAD");
+      conn.setInstanceFollowRedirects(false);
+      conn.setRequestProperty("User-Agent", "TypoDev-Keyboard/" + currentVersion);
+      conn.setConnectTimeout(6000);
+      conn.setReadTimeout(8000);
+
+      int code = conn.getResponseCode();
+      if (code >= 300 && code < 400)
+      {
+        String location = conn.getHeaderField("Location");
+        return parseReleaseFromRedirectUrl(location);
+      }
+      if (code == 200 && conn.getURL() != null)
+      {
+        return parseReleaseFromRedirectUrl(conn.getURL().toString());
+      }
+    }
+    catch (Exception ignored) {}
+    finally
+    {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
+  private static ReleaseInfo fetchViaRawManifest(String currentVersion)
+  {
+    HttpURLConnection conn = null;
+    try
+    {
+      conn = (HttpURLConnection) new URL(GITHUB_RELEASES_RAW_MANIFEST).openConnection();
+      conn.setRequestMethod("GET");
+      conn.setRequestProperty("Accept", "application/json");
+      conn.setRequestProperty("User-Agent", "TypoDev-Keyboard/" + currentVersion);
+      conn.setConnectTimeout(6000);
+      conn.setReadTimeout(8000);
+
+      if (conn.getResponseCode() == 200)
+      {
+        String json = readStream(conn.getInputStream());
+        return parseLatestReleaseJson(json);
+      }
+    }
+    catch (Exception ignored) {}
+    finally
+    {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
+  private static ReleaseInfo fetchViaGitHubApi(String currentVersion)
+  {
+    HttpURLConnection conn = null;
+    try
+    {
+      conn = (HttpURLConnection) new URL(GITHUB_RELEASES_API).openConnection();
+      conn.setRequestMethod("GET");
+      conn.setRequestProperty("Accept", "application/vnd.github+json");
+      conn.setRequestProperty("User-Agent", "TypoDev-Keyboard/" + currentVersion);
+      conn.setConnectTimeout(6000);
+      conn.setReadTimeout(8000);
+
+      if (conn.getResponseCode() == 200)
+      {
+        String json = readStream(conn.getInputStream());
+        return parseLatestReleaseJson(json);
+      }
+    }
+    catch (Exception ignored) {}
+    finally
+    {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
   }
 
   private static void showUpdateDialog(

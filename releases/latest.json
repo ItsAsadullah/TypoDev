@@ -1,0 +1,12 @@
+{
+  "tag_name": "v2.1.9",
+  "name": "TypoDev 2.1.9",
+  "html_url": "https://github.com/ItsAsadullah/TypoDev/releases/tag/v2.1.9",
+  "body": "- Fixed in-app Check for Updates HTTP 403 error on shared Wi-Fi/ISP networks by using rate-limit-free GitHub release checks\n- Fixed tapping suggestion bar words so Backspace deletes one character at a time instead of reverting the whole word\n- Eliminated typing lag across Binder IPC, onDraw rendering, key preview popups, sound packs, regexes, and disk saves\n- Added inline Clipboard AI Assistant bar without blocking popups",
+  "assets": [
+    {
+      "name": "TypoDev-2.1.9-release.apk",
+      "browser_download_url": "https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.9/TypoDev-2.1.9-release.apk"
+    }
+  ]
+}

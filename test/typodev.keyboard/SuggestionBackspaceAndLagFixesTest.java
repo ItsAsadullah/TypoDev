@@ -413,4 +413,57 @@ public class SuggestionBackspaceAndLagFixesTest
     Spanned spanned = (Spanned) dynamic.getText();
     assertEquals(1, spanned.getSpans(0, spanned.length(), BanglaFont.Span.class).length);
   }
+
+  @Test
+  public void appUpdateCheckerHandlesRedirectAndManifestWithoutGitHubApiRateLimit()
+  {
+    AppUpdateChecker.ReleaseInfo fromAbsRedirect = AppUpdateChecker.parseReleaseFromRedirectUrl(
+        "https://github.com/ItsAsadullah/TypoDev/releases/tag/v2.1.9?ref=latest");
+    assertNotNull(fromAbsRedirect);
+    assertEquals("2.1.9", fromAbsRedirect.version);
+    assertEquals("https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.9/TypoDev-2.1.9-release.apk",
+        fromAbsRedirect.downloadUrl);
+    assertEquals("https://github.com/ItsAsadullah/TypoDev/releases/tag/v2.1.9",
+        fromAbsRedirect.releasePageUrl);
+
+    AppUpdateChecker.ReleaseInfo fromRelRedirect = AppUpdateChecker.parseReleaseFromRedirectUrl(
+        "/ItsAsadullah/TypoDev/releases/tag/v2.2.0/");
+    assertNotNull(fromRelRedirect);
+    assertEquals("2.2.0", fromRelRedirect.version);
+    assertEquals("https://github.com/ItsAsadullah/TypoDev/releases/download/v2.2.0/TypoDev-2.2.0-release.apk",
+        fromRelRedirect.downloadUrl);
+
+    String manifestJson = "{"
+        + "\"tag_name\":\"v2.1.9\","
+        + "\"name\":\"TypoDev 2.1.9\","
+        + "\"body\":\"Fixed HTTP 403 update check\","
+        + "\"html_url\":\"https://github.com/ItsAsadullah/TypoDev/releases/tag/v2.1.9\","
+        + "\"assets\":[{\"name\":\"TypoDev-2.1.9-release.apk\","
+        + "\"browser_download_url\":\"https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.9/TypoDev-2.1.9-release.apk\"}]"
+        + "}";
+    AppUpdateChecker.ReleaseInfo manifestInfo = AppUpdateChecker.parseLatestReleaseJson(manifestJson);
+    assertNotNull(manifestInfo);
+
+    // Same version: merge preserves rich notes from CDN manifest while redirect confirms tag
+    AppUpdateChecker.ReleaseInfo merged = AppUpdateChecker.selectBestRelease(fromAbsRedirect, manifestInfo);
+    assertNotNull(merged);
+    assertEquals("2.1.9", merged.version);
+    assertEquals("Fixed HTTP 403 update check", merged.notes);
+    assertEquals("https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.9/TypoDev-2.1.9-release.apk",
+        merged.downloadUrl);
+
+    // Newer redirect tag wins even if CDN manifest is stale and GitHub API returned 403 (null)
+    AppUpdateChecker.ReleaseInfo newerWins = AppUpdateChecker.selectBestRelease(fromRelRedirect, manifestInfo);
+    assertNotNull(newerWins);
+    assertEquals("2.2.0", newerWins.version);
+    assertEquals("https://github.com/ItsAsadullah/TypoDev/releases/download/v2.2.0/TypoDev-2.2.0-release.apk",
+        newerWins.downloadUrl);
+    assertEquals("2.2.0", AppUpdateChecker.selectBestRelease(newerWins, null).version);
+
+    // Minimal JSON without assets still resolves direct release APK URL
+    AppUpdateChecker.ReleaseInfo minimal = AppUpdateChecker.parseLatestReleaseJson("{\"tag_name\":\"v2.1.9\"}");
+    assertNotNull(minimal);
+    assertEquals("https://github.com/ItsAsadullah/TypoDev/releases/download/v2.1.9/TypoDev-2.1.9-release.apk",
+        minimal.downloadUrl);
+  }
 }
