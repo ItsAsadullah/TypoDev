@@ -73,7 +73,7 @@ public final class AppUpdateChecker
 
   public static String getCurrentVersionName(Context context)
   {
-    if (context == null) return "2.1.9";
+    if (context == null) return "2.1.10";
     try
     {
       PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
@@ -83,7 +83,7 @@ public final class AppUpdateChecker
       }
     }
     catch (Throwable ignored) {}
-    return "2.1.9";
+    return "2.1.10";
   }
 
   public static String normalizeVersion(String raw)

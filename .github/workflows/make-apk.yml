@@ -38,11 +38,10 @@ jobs:
           TypoDev ${{ env.VERSION }} is a fast, privacy-focused Android keyboard with Bengali/Avro/Jatiyo typing, AI Assistant & Math Solver, Clipboard & Snippets, Voice Typing, and customizable themes.
 
           ### What's New in ${{ env.VERSION }}
-          - **In-App Update Checker HTTP 403 Fix**: Replaced rate-limited `api.github.com`-only checking with rate-limit-free GitHub `/releases/latest` redirect + CDN `releases/latest.json` manifest (with graceful fallback), eliminating `HTTP 403` errors on shared Wi-Fi / ISP NAT networks.
-          - **Suggestion Bar Backspace Fix**: Tapping a suggestion from the suggestion bar (English, Bengali, Avro, or Banglish) now deletes one character at a time on Backspace instead of reverting the whole word back to the typed prefix, while keeping automatic spacebar autocorrect undo and inline calculator undo intact.
-          - **Smooth Typing & Lag Elimination**: Eliminated repeated per-keystroke Binder IPC reads via exact line-level slash-command caching, stale typing-echo filtering, and redundant cursor-text lookups; hoisted custom theme and paint lookups out of `Keyboard2View.onDraw()`, reused key preview popups, moved sound pack loading off the UI thread, guarded heavy regexes in algebra/Arabic/English engines, added length-bucketed lexicon indexing & snippet caching, and batched `NextWordPredictor` & `UserVocabularyStore` disk saves.
-          - **Inline Clipboard AI Assistant**: Run AI actions on copied clipboard text inline inside the keyboard without closing the keyboard or showing blocking popups.
-          - **Reliability & Test Coverage**: Verified with 398 automated unit tests covering rate-limit-free update checks, suggestion backspace behavior, lag-free typing caches, Avro phonetic typing, and inline clipboard AI workflows.
+          - **Clean English-Only Numpad Redesign**: Removed the top control bar and Bengali toggle from the numeric keypad so it always opens cleanly in English (`0–9`).
+          - **Right-Aligned Calculator, Copy & Paste Buttons**: Moved the Calculator toggle (`Calc` / `123`) into the right-side action column alongside Backspace and Enter, and added dedicated `Copy` and `Paste` buttons directly on the numpad (supporting Bengali/formatted number normalization on paste and hiding `Copy`/`Calc` on password/PIN fields while keeping `Paste` for OTPs).
+          - **Rate-Limit-Free In-App Updates**: Built-in GitHub `/releases/latest` + CDN manifest update checks avoid `HTTP 403` rate-limit errors on shared networks.
+          - **Reliability & Test Coverage**: Verified with 399 automated unit tests.
 
           ### Download and install
           Download **TypoDev-${{ env.VERSION }}-release.apk** below and install it. Android 5.0 or newer is supported (arm64-v8a, armeabi-v7a, x86, x86_64).
