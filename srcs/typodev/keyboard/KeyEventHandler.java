@@ -231,6 +231,133 @@ public final class KeyEventHandler
     selection_updated(oldSelStart, newSelStart, newSelEnd, -1, -1);
   }
 
+  /**
+   * Returns true for keys that can be pressed WHILE voice typing is active without stopping the
+   * microphone: punctuation (। , . ? ! ; : - etc.), Enter, Space, Backspace, cursor/modifier/layer keys.
+   */
+  private static boolean shouldKeepVoiceListening(KeyValue key)
+  {
+    if (key == null) return true;
+    switch (key.getKind())
+    {
+      case Modifier:
+      case Slider:
+        return true;
+      case Event:
+        switch (key.getEvent())
+        {
+          case SWITCH_VOICE_TYPING:
+          case SWITCH_NUMERIC:
+          case SWITCH_TEXT:
+          case SWITCH_GREEKMATH:
+          case CAPS_LOCK:
+            return true;
+          default:
+            return false;
+        }
+      case Editing:
+        switch (key.getEditing())
+        {
+          case SPACE_BAR:
+          case BACKSPACE:
+          case DELETE_WORD:
+          case FORWARD_DELETE_WORD:
+            return true;
+          default:
+            return false;
+        }
+      case Keyevent:
+        switch (key.getKeyevent())
+        {
+          case KeyEvent.KEYCODE_ENTER:
+          case KeyEvent.KEYCODE_NUMPAD_ENTER:
+          case KeyEvent.KEYCODE_DEL:
+          case KeyEvent.KEYCODE_FORWARD_DEL:
+          case KeyEvent.KEYCODE_SPACE:
+          case KeyEvent.KEYCODE_DPAD_LEFT:
+          case KeyEvent.KEYCODE_DPAD_RIGHT:
+          case KeyEvent.KEYCODE_DPAD_UP:
+          case KeyEvent.KEYCODE_DPAD_DOWN:
+            return true;
+          default:
+            return false;
+        }
+      case Char:
+        return isVoicePunctuationOrWhitespace(String.valueOf(key.getChar()));
+      case String:
+        return isVoicePunctuationOrWhitespace(key.getString());
+      default:
+        return false;
+    }
+  }
+
+  private static boolean isVoicePunctuationOrWhitespace(String s)
+  {
+    if (s == null || s.isEmpty()) return false;
+    for (int i = 0; i < s.length(); i++)
+    {
+      char c = s.charAt(i);
+      if (Character.isLetterOrDigit(c) || Character.getType(c) == Character.NON_SPACING_MARK
+          || Character.getType(c) == Character.COMBINING_SPACING_MARK)
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Finalize the live voice segment cleanly right before sending manual punctuation/Enter/Space/Backspace. */
+  private static void notifyVoiceBeforeManualKey(KeyValue key)
+  {
+    if (key == null || !typodev.keyboard.voice.OfflineVoiceTypingService.isListening()) return;
+    switch (key.getKind())
+    {
+      case Char:
+        typodev.keyboard.voice.OfflineVoiceTypingService.onManualKeyDuringVoice(true, false);
+        break;
+      case String:
+        typodev.keyboard.voice.OfflineVoiceTypingService.onManualKeyDuringVoice(true, false);
+        break;
+      case Editing:
+        switch (key.getEditing())
+        {
+          case SPACE_BAR:
+            typodev.keyboard.voice.OfflineVoiceTypingService.onManualKeyDuringVoice(true, false);
+            break;
+          case BACKSPACE:
+          case DELETE_WORD:
+          case FORWARD_DELETE_WORD:
+            typodev.keyboard.voice.OfflineVoiceTypingService.onManualKeyDuringVoice(true, true);
+            break;
+          default:
+            break;
+        }
+        break;
+      case Keyevent:
+        switch (key.getKeyevent())
+        {
+          case KeyEvent.KEYCODE_ENTER:
+          case KeyEvent.KEYCODE_NUMPAD_ENTER:
+          case KeyEvent.KEYCODE_SPACE:
+            typodev.keyboard.voice.OfflineVoiceTypingService.onManualKeyDuringVoice(true, false);
+            break;
+          case KeyEvent.KEYCODE_DEL:
+          case KeyEvent.KEYCODE_FORWARD_DEL:
+          case KeyEvent.KEYCODE_DPAD_LEFT:
+          case KeyEvent.KEYCODE_DPAD_RIGHT:
+          case KeyEvent.KEYCODE_DPAD_UP:
+          case KeyEvent.KEYCODE_DPAD_DOWN:
+            typodev.keyboard.voice.OfflineVoiceTypingService.onManualKeyDuringVoice(true, true);
+            break;
+          default:
+            break;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
   /** A key is being pressed. There will not necessarily be a corresponding
       [key_up] event. */
   @Override
@@ -238,7 +365,7 @@ public final class KeyEventHandler
   {
     if (key == null)
       return;
-    if (key.getKind() != KeyValue.Kind.Event || key.getEvent() != KeyValue.Event.SWITCH_VOICE_TYPING)
+    if (!shouldKeepVoiceListening(key))
     {
       if (typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
       {
@@ -276,6 +403,10 @@ public final class KeyEventHandler
   {
     if (key == null)
       return;
+    if (typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+    {
+      notifyVoiceBeforeManualKey(key);
+    }
     _next_last_action = LastAction.OTHER;
     Pointers.Modifiers old_mods = _mods;
     update_meta_state(mods);
@@ -1246,7 +1377,11 @@ public final class KeyEventHandler
   void handle_space_bar()
   {
     // Command names must remain Latin and must not be replaced by word suggestions.
-    if (_recv.isSlashCommandTokenActive()) { send_text(" "); return; }
+    if (_recv.isSlashCommandTokenActive() || typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
+    {
+      send_text(" ");
+      return;
+    }
     if (isAvroComposingActive())
     {
       InputConnection conn = _recv.getCurrentInputConnection();
@@ -1346,6 +1481,10 @@ public final class KeyEventHandler
   /** Undo the last autocorrect and record rejection penalty. */
   void handle_backspace()
   {
+    if (typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
+    {
+      clearLastReplacement();
+    }
     if (isAvroComposingActive())
     {
       int prevLen = (_avroCurrentBangla != null) ? _avroCurrentBangla.length() : 0;

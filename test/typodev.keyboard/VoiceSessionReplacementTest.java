@@ -58,4 +58,32 @@ public class VoiceSessionReplacementTest {
     assertFalse(selected.replaceVoiceSessionText("আগের কথা", "আগের কথা।"));
     assertEquals("", committed.toString()); assertEquals(2, ended[0]);
   }
+
+  @Test public void anchorReplacementPreservesEnterNewlineWithoutDuplicatingOnSecondLine() throws Exception {
+    StringBuilder buf = new StringBuilder("আমি ভালো আছি\n");
+    Class<?> allocator = Class.forName("sun.misc.Unsafe");
+    Field field = allocator.getDeclaredField("theUnsafe"); field.setAccessible(true);
+    Owner owner = (Owner)allocator.getMethod("allocateInstance", Class.class).invoke(field.get(null), Owner.class);
+    owner.editor = (InputConnection)Proxy.newProxyInstance(InputConnection.class.getClassLoader(),
+        new Class<?>[] {InputConnection.class}, (proxy, method, args) -> {
+          switch (method.getName()) {
+            case "getSelectedText": return "";
+            case "getTextBeforeCursor": return buf.substring(Math.max(0, buf.length() - (Integer)args[0]));
+            case "deleteSurroundingText":
+              int del = (Integer)args[0];
+              buf.delete(buf.length() - del, buf.length());
+              return true;
+            case "commitText": buf.append(args[0]); return true;
+            default: return true;
+          }
+        });
+    assertTrue(owner.replaceVoiceAnchorText("আমি ভালো আছি", "আমি ভালো আছি।"));
+    assertEquals("আমি ভালো আছি।\n", buf.toString());
+
+    // Manual Dari followed by AI Dari must not produce double Dari "।।"
+    buf.setLength(0);
+    buf.append("আমি বাজারে যাব।");
+    assertTrue(owner.replaceVoiceAnchorText("আমি বাজারে যাব", "আমি বাজারে যাব।"));
+    assertEquals("আমি বাজারে যাব।", buf.toString());
+  }
 }

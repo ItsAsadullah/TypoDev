@@ -305,6 +305,12 @@ public class CandidatesView extends LinearLayout
               ? getContext().getString(R.string.toast_voice_punct_enabled)
               : getContext().getString(R.string.toast_voice_punct_disabled);
           Toast.makeText(getContext(), msg, Toast.LENGTH_SHORT).show();
+          // Turned ON: immediately fix everything already written.
+          if (newState && _keyboard2 != null)
+          {
+            try { typodev.keyboard.voice.VoicePunctuationHelper.polishWholeField(getContext(), _keyboard2); }
+            catch (Throwable ignored) {}
+          }
         }
       });
       _btn_voice_punct_container.setOnLongClickListener(new View.OnLongClickListener()
@@ -1023,7 +1029,7 @@ public class CandidatesView extends LinearLayout
     if (_keyboard2 != null) _keyboard2.updateSlashCandidateVisibility();
     if (_is_voice_typing_active)
     {
-      if (!typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+      if (!typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
       {
         onVoiceListeningStopped();
       }
@@ -1032,7 +1038,7 @@ public class CandidatesView extends LinearLayout
         return;
       }
     }
-    else if (typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+    else if (typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
     {
       return;
     }
@@ -1121,7 +1127,7 @@ public class CandidatesView extends LinearLayout
 
     if (_is_voice_typing_active)
     {
-      if (!typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+      if (!typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
       {
         _is_voice_typing_active = false;
         if (_voice_live_container != null) _voice_live_container.setVisibility(View.GONE);
@@ -1136,7 +1142,7 @@ public class CandidatesView extends LinearLayout
         return;
       }
     }
-    else if (typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+    else if (typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
     {
       target.setVisibility(View.GONE);
       return;
@@ -1159,7 +1165,7 @@ public class CandidatesView extends LinearLayout
   {
     if (_is_voice_typing_active)
     {
-      if (!typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+      if (!typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
       {
         onVoiceListeningStopped();
       }
@@ -1168,7 +1174,7 @@ public class CandidatesView extends LinearLayout
         return;
       }
     }
-    else if (typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+    else if (typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
     {
       return;
     }
@@ -2276,6 +2282,7 @@ public class CandidatesView extends LinearLayout
   {
     if (_tv_voice_live_text != null && _is_voice_typing_active)
     {
+      final String hint = getContext().getString(R.string.voice_listening_hint);
       _tv_voice_live_text.postDelayed(new Runnable()
       {
         @Override
@@ -2283,11 +2290,33 @@ public class CandidatesView extends LinearLayout
         {
           if (_is_voice_typing_active && _tv_voice_live_text != null)
           {
-            _tv_voice_live_text.setText(getContext().getString(R.string.voice_listening_hint));
-            _tv_voice_live_text.setAlpha(0.65f);
+            CharSequence cur = _tv_voice_live_text.getText();
+            if (cur == null || cur.toString().trim().isEmpty() || cur.toString().equals(hint))
+            {
+              _tv_voice_live_text.setText(hint);
+              _tv_voice_live_text.setAlpha(0.65f);
+            }
           }
         }
       }, 700);
+    }
+  }
+
+  /** Recording stopped, waiting for cloud transcription / AI polish to finish. */
+  public void onVoiceProcessing(String statusText)
+  {
+    if (_btn_candidate_mic_container != null)
+    {
+      _btn_candidate_mic_container.setListening(false);
+    }
+    if (_voice_live_container != null)
+    {
+      _voice_live_container.setVisibility(View.VISIBLE);
+    }
+    if (_tv_voice_live_text != null && statusText != null)
+    {
+      _tv_voice_live_text.setText(statusText);
+      _tv_voice_live_text.setAlpha(0.85f);
     }
   }
 

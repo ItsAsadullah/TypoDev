@@ -123,6 +123,12 @@ public class OfflineVoiceTypingService
     return _isListening;
   }
 
+  /** True while recording OR while finalizing/polishing the just-stopped recording. */
+  public static boolean isBusy()
+  {
+    return _isListening || _cloud != null || _isFinalizingCloud;
+  }
+
   private static void resetInactivityTimer()
   {
     removeCallbacksFromMain(_inactivityRunnable);
@@ -150,6 +156,12 @@ public class OfflineVoiceTypingService
     if (_isListening)
     {
       stopListening();
+    }
+    else if (_cloud != null || _isFinalizingCloud)
+    {
+      // Still waiting for the just-finished cloud transcription / AI polish; don't drop it on an accidental tap.
+      if (context != null)
+        Toast.makeText(context, "⏳ আগের কথা প্রসেস হচ্ছে, একটু অপেক্ষা করুন…", Toast.LENGTH_SHORT).show();
     }
     else
     {
@@ -208,14 +220,29 @@ public class OfflineVoiceTypingService
     _sessionCommittedText.setLength(0);
     _emptyTimeoutCount = 0;
     _isListening = true;
+    muteBeeps(context);
+    _unpolished.setLength(0);
+    _cloudRawBuffer.setLength(0);
+    _polishContext = "";
+    _stopLockedAnchor = "";
+    _isFinalizingCloud = false;
 
     // 1. Check microphone permission
     if (context != null && context.checkCallingOrSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
     {
       VoicePermissionActivity.requestVoicePermission(context, keyboard);
       _isListening = false;
+      unmuteBeeps();
       _activeKeyboard = null;
       _activeInputConnection = null;
+      return;
+    }
+
+    // Preferred: gap-free cloud dictation when an API key is configured.
+    if (CloudSpeechTranscriber.isAvailable(context))
+    {
+      startCloud(context, keyboard);
+      resetInactivityTimer();
       return;
     }
 
@@ -224,6 +251,7 @@ public class OfflineVoiceTypingService
     {
       Toast.makeText(context, "স্পিচ রিকগনিশন সার্ভিস পাওয়া যায়নি। Google Speech Services সক্রিয় করুন।", Toast.LENGTH_LONG).show();
       _isListening = false;
+      unmuteBeeps();
       _activeKeyboard = null;
       _activeInputConnection = null;
       if (keyboard != null && keyboard.getCandidatesView() != null)
@@ -253,6 +281,22 @@ public class OfflineVoiceTypingService
     intent.putExtra("android.speech.extra.PARTIAL_RESULTS", true);
     intent.putExtra("android.speech.extra.DICTATION_MODE", true);
     intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+    // Tolerate natural pauses so sentences are not cut mid-thought (better accuracy/context).
+    intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+    intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
+    // Android 13+: one long continuous session that reports each sentence as a segment, so the
+    // recognizer never restarts between sentences (no beeps, no dropped words).
+    if (android.os.Build.VERSION.SDK_INT >= 33 && !_segmentedDisabled)
+    {
+      intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+          RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS);
+      intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10L * 60 * 1000);
+      _segmentedActive = true;
+    }
+    else
+    {
+      _segmentedActive = false;
+    }
     if (android.os.Build.VERSION.SDK_INT >= 33
         && VoicePunctuationHelper.isVoiceSpokenPunctuationEnabled(context)) {
       intent.putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY);
@@ -468,47 +512,23 @@ public class OfflineVoiceTypingService
       public void onResults(Bundle results)
       {
         if (!isCurrent()) return;
-
-        String recognizedText = extractTextFromBundle(results, false);
-        if (recognizedText == null || recognizedText.trim().isEmpty())
-        {
-          recognizedText = !_lastRawStablePartialText.trim().isEmpty()
-              ? _lastRawStablePartialText
-              : (!_lastRawPartialText.trim().isEmpty()
-                  ? _lastRawPartialText
-                  : (!_lastStablePartialText.trim().isEmpty() ? _lastStablePartialText : _lastPartialText));
-        }
-
-        if (recognizedText != null && !recognizedText.trim().isEmpty())
-        {
-          _emptyTimeoutCount = 0;
-          resetInactivityTimer();
-          String langCode = (_activeKeyboard != null) ? _activeKeyboard.getCurrentLanguageCode() : "bn-BD";
-          String processed = VoicePunctuationHelper.applyVoiceCommands(_appContext, recognizedText, langCode);
-          if (VoicePunctuationHelper.isVoiceSpokenPunctuationEnabled(_appContext))
-          {
-            processed = VoicePunctuationHelper.applyInstantFormatting(processed, langCode);
-          }
-          if (_activeKeyboard != null)
-          {
-            _activeKeyboard.commitVoiceSegment(processed);
-            if (_activeKeyboard.getCandidatesView() != null)
-            {
-              _activeKeyboard.getCandidatesView().onVoiceResult(processed);
-            }
-          }
-          if (_sessionCommittedText.length() > 0)
-          {
-            _sessionCommittedText.append(" ");
-          }
-          _sessionCommittedText.append(processed);
-          _lastPartialText = "";
-          _lastStablePartialText = "";
-          _lastRawPartialText = "";
-          _lastRawStablePartialText = "";
-        }
-
+        commitFinal(results);
         // Fast ultra-low-latency restart so following speech is never dropped
+        fastRestartListening();
+      }
+
+      @Override
+      public void onSegmentResults(Bundle segmentResults)
+      {
+        if (!isCurrent()) return;
+        _gotSegment = true;
+        commitFinal(segmentResults);
+      }
+
+      @Override
+      public void onEndOfSegmentedSession()
+      {
+        if (!isCurrent()) return;
         fastRestartListening();
       }
 
@@ -516,6 +536,11 @@ public class OfflineVoiceTypingService
       public void onError(int error)
       {
         if (!isCurrent()) return;
+        if (_segmentedActive && !_gotSegment && error != SpeechRecognizer.ERROR_NO_MATCH
+            && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        {
+          _segmentedDisabled = true; // recognizer may not support segmented sessions
+        }
 
         switch (error)
         {
@@ -582,7 +607,7 @@ public class OfflineVoiceTypingService
                   fastRestartListening();
                 }
               }
-            }, 80);
+            }, 400);
             break;
 
           case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
@@ -625,7 +650,7 @@ public class OfflineVoiceTypingService
                     startRecognizerInternal(_appContext);
                   }
                 }
-              }, 120);
+              }, 400);
             }
             break;
 
@@ -642,6 +667,7 @@ public class OfflineVoiceTypingService
     try
     {
       Intent intent = createSpeechIntent(_activeKeyboard, context);
+      _gotSegment = false;
       _speechRecognizer.startListening(intent);
     }
     catch (Exception e)
@@ -650,6 +676,53 @@ public class OfflineVoiceTypingService
       fastRestartListening();
     }
   }
+
+  private static void commitFinal(Bundle results)
+  {
+
+
+        String recognizedText = extractTextFromBundle(results, false);
+        if (recognizedText == null || recognizedText.trim().isEmpty())
+        {
+          recognizedText = !_lastRawStablePartialText.trim().isEmpty()
+              ? _lastRawStablePartialText
+              : (!_lastRawPartialText.trim().isEmpty()
+                  ? _lastRawPartialText
+                  : (!_lastStablePartialText.trim().isEmpty() ? _lastStablePartialText : _lastPartialText));
+        }
+
+        if (recognizedText != null && !recognizedText.trim().isEmpty())
+        {
+          _emptyTimeoutCount = 0;
+          resetInactivityTimer();
+          String langCode = (_activeKeyboard != null) ? _activeKeyboard.getCurrentLanguageCode() : "bn-BD";
+          String processed = VoicePunctuationHelper.applyVoiceCommands(_appContext, recognizedText, langCode);
+          if (VoicePunctuationHelper.isVoiceSpokenPunctuationEnabled(_appContext))
+          {
+            processed = VoicePunctuationHelper.applyInstantFormatting(processed, langCode);
+          }
+          processed = VoicePunctuationHelper.applyNumberedDigits(processed);
+          if (_activeKeyboard != null)
+          {
+            _activeKeyboard.commitVoiceSegment(processed);
+            if (_activeKeyboard.getCandidatesView() != null)
+            {
+              _activeKeyboard.getCandidatesView().onVoiceResult(processed);
+            }
+          }
+          if (_sessionCommittedText.length() > 0)
+          {
+            _sessionCommittedText.append(" ");
+          }
+          _sessionCommittedText.append(processed);
+          _lastPartialText = "";
+          _lastStablePartialText = "";
+          _lastRawPartialText = "";
+          _lastRawStablePartialText = "";
+        }
+
+  }
+
 
   private static void fastRestartListening()
   {
@@ -669,28 +742,23 @@ public class OfflineVoiceTypingService
         _restartRunnable = null;
         if (generation != _recognizerGeneration || !isCurrentInput() || !_isListening) return;
 
+        // Reuse the live recognizer: no re-bind gap, so fast speech is not lost.
         if (_speechRecognizer != null && _activeKeyboard != null && _appContext != null)
         {
           try
           {
-            Intent intent = createSpeechIntent(_activeKeyboard, _appContext);
-            _speechRecognizer.startListening(intent);
+            _speechRecognizer.startListening(createSpeechIntent(_activeKeyboard, _appContext));
             return;
           }
-          catch (Throwable t)
-          {
-            // Binder might be dead or in invalid state, fallback to clean recreation
-          }
+          catch (Throwable t) { /* fall back to clean recreation */ }
         }
-
         if (_appContext != null)
         {
           startRecognizerInternal(_appContext);
         }
       }
     };
-    // 50ms breather allows audio buffer recycling without missing user's subsequent words
-    postDelayedToMain(_restartRunnable, 50);
+    postDelayedToMain(_restartRunnable, 40);
   }
 
   private static boolean isCurrentInput()
@@ -709,14 +777,28 @@ public class OfflineVoiceTypingService
       return;
     }
     VoicePermissionActivity.cancelPendingRequest();
-    if (_isListening && _activeInputConnection != null
-        && (!_lastPartialText.isEmpty() || !_lastStablePartialText.isEmpty()
-            || !_lastRawPartialText.isEmpty() || !_lastRawStablePartialText.isEmpty()))
+    ++_finalizingGeneration;
+    boolean hadActiveVoice = _isListening || _cloud != null || _isFinalizingCloud;
+    InputConnection connToClear = _activeInputConnection != null ? _activeInputConnection : _finalizingIc;
+    _isFinalizingCloud = false;
+    _finalizingIc = null;
+    unmuteBeeps();
+    if (_cloud != null)
+    {
+      if (_preview != null) { _preview.shutdown(); _preview = null; }
+      _cloud.cancel();
+      _cloud = null;
+      _isListening = false;
+      removeCallbacksFromMain(_inactivityRunnable);
+    }
+    _cloudRawBuffer.setLength(0);
+    _stopLockedAnchor = "";
+    if (hadActiveVoice && connToClear != null)
     {
       try
       {
-        _activeInputConnection.setComposingText("", 1);
-        _activeInputConnection.finishComposingText();
+        connToClear.setComposingText("", 1);
+        connToClear.finishComposingText();
       }
       catch (Throwable ignored) {}
     }
@@ -743,8 +825,15 @@ public class OfflineVoiceTypingService
       return;
     }
 
+    if (_cloud != null && _isListening)
+    {
+      stopCloud();
+      return;
+    }
+
     boolean currentInput = isCurrentInput();
     _isListening = false;
+    unmuteBeeps();
     _emptyTimeoutCount = 0;
     removeCallbacksFromMain(_inactivityRunnable);
     if (_restartRunnable != null)
@@ -814,14 +903,16 @@ public class OfflineVoiceTypingService
     {
       final String langCode = kb.getCurrentLanguageCode();
       String currentText = sessionText;
-      if (VoicePunctuationHelper.isVoiceSpokenPunctuationEnabled(ctx)) {
+      if (VoicePunctuationHelper.isVoiceSpokenPunctuationEnabled(ctx))
+      {
         String instant = VoicePunctuationHelper.applyInstantFormatting(sessionText, langCode);
         if (!instant.equals(sessionText) && kb.replaceVoiceSessionText(sessionText, instant))
           currentText = instant;
       }
-      // AI punctuation has its own switch and must not depend on spoken commands.
       VoicePunctuationHelper.processAiPunctuation(ctx, kb, currentText, langCode);
     }
+    _unpolished.setLength(0);
+    _polishContext = "";
 
     _activeKeyboard = null;
     _activeInputConnection = null;
@@ -830,6 +921,518 @@ public class OfflineVoiceTypingService
     _lastStablePartialText = "";
     _lastRawPartialText = "";
     _lastRawStablePartialText = "";
+  }
+
+  private static CloudSpeechTranscriber _cloud = null;
+  private static boolean _segmentedActive = false;
+  private static boolean _segmentedDisabled = false;
+  private static boolean _gotSegment = false;
+
+  /** True while the recognizer is showing not-yet-final words as composing text. */
+  public static boolean hasLivePartial()
+  {
+    return (_isListening || _isFinalizingCloud) && !_lastRawPartialText.isEmpty();
+  }
+
+  private static final StringBuilder _unpolished = new StringBuilder();
+  private static final StringBuilder _cloudRawBuffer = new StringBuilder();
+  private static String _polishContext = "";
+  private static String _stopLockedAnchor = "";
+  private static boolean _isFinalizingCloud = false;
+  private static long _finalizingGeneration = 0;
+  private static InputConnection _finalizingIc = null;
+
+  /**
+   * Choose the best primary transcript and secondary cross-check reference.
+   * For Bengali, Google's dictation recognizer is far more accurate on Bangladeshi words, suffixes
+   * and numbers than Whisper, so Google leads whenever available while Whisper serves as pause-gap backup.
+   */
+  private static String[] selectPrimaryAndBackup(String lang, String googleText, String whisperText, String anchorFallback)
+  {
+    String g = googleText == null ? "" : googleText.trim();
+    String w = whisperText == null ? "" : whisperText.trim();
+    String a = anchorFallback == null ? "" : anchorFallback.trim();
+    boolean isBn = lang != null && lang.toLowerCase(java.util.Locale.ROOT).startsWith("bn");
+    if (isBn && !g.isEmpty())
+    {
+      int gw = g.split("\\s+").length;
+      int ww = w.isEmpty() ? 0 : w.split("\\s+").length;
+      if (w.isEmpty() || ww <= Math.ceil(gw * 1.6))
+      {
+        return new String[] { g, w };
+      }
+      return new String[] { w, g };
+    }
+    if (!w.isEmpty()) return new String[] { w, g };
+    if (!g.isEmpty()) return new String[] { g, "" };
+    return new String[] { a, "" };
+  }
+
+  /**
+   * Called synchronously from KeyEventHandler right BEFORE inserting manual punctuation (। , ? !),
+   * Enter (\n), Space, or Backspace during active voice typing. Finalizes the current spoken segment
+   * cleanly in place and resets the active audio chunk so voice typing continues without turning off
+   * and never duplicates earlier speech onto the new line.
+   */
+  public static void onManualKeyDuringVoice(boolean attachesToWord, final boolean isBackspace)
+  {
+    if (!_isListening) return;
+    resetInactivityTimer();
+    final Keyboard2 kb = _activeKeyboard;
+    final Context ctx = _appContext;
+    final long sessionId = _activeInputSession;
+    final InputConnection ic = _activeInputConnection;
+    final String lang = (kb != null) ? kb.getCurrentLanguageCode() : "bn-BD";
+
+    if (_cloud != null)
+    {
+      final String lockedAnchor = _lastRawPartialText.trim();
+      final String googleSnap = (_preview != null) ? _preview.getStableTranscript() : "";
+      _lastRawPartialText = "";
+      _googlePreviewSnapshot = "";
+      if (_preview != null) _preview.resetForManualKey();
+
+      if (ic != null)
+      {
+        try
+        {
+          if (!lockedAnchor.isEmpty())
+          {
+            ic.commitText(lockedAnchor, 1);
+          }
+          else
+          {
+            ic.setComposingText("", 1);
+            ic.finishComposingText();
+          }
+        }
+        catch (Throwable ignored) {}
+      }
+
+      _cloud.flushCurrentChunk(new CloudSpeechTranscriber.ChunkCallback()
+      {
+        @Override public void onChunkTranscribed(String chunkWhisper)
+        {
+          if (isBackspace || lockedAnchor.isEmpty() || kb == null || ctx == null) return;
+          if (!sameInput(kb, sessionId, ic)) return;
+          String[] pb = selectPrimaryAndBackup(lang, googleSnap, chunkWhisper, lockedAnchor);
+          if (pb[0].isEmpty()) return;
+          String prepared = VoicePunctuationHelper.applyVoiceCommands(ctx, pb[0], lang);
+          prepared = VoicePunctuationHelper.applyNumberedDigits(prepared);
+          final String fallback = prepared;
+          boolean started = VoicePunctuationHelper.polishBeforeCommit(
+              ctx, prepared, pb[1], null, lang, new VoicePunctuationHelper.PolishCallback()
+          {
+            @Override public void onResult(String finalText, boolean polishedByAi)
+            {
+              if (!sameInput(kb, sessionId, ic)) return;
+              String chosen = (polishedByAi && finalText != null && !finalText.trim().isEmpty())
+                  ? finalText : fallback;
+              if (!chosen.equals(lockedAnchor))
+              {
+                kb.replaceVoiceAnchorText(lockedAnchor, chosen);
+              }
+            }
+          });
+          if (!started && !fallback.equals(lockedAnchor))
+          {
+            kb.replaceVoiceAnchorText(lockedAnchor, fallback);
+          }
+        }
+      });
+      return;
+    }
+
+    // Non-cloud SpeechRecognizer fallback mode: commit current partial before manual key & keep listening.
+    String pending = !_lastRawStablePartialText.trim().isEmpty()
+        ? _lastRawStablePartialText
+        : (!_lastRawPartialText.trim().isEmpty() ? _lastRawPartialText : _lastPartialText);
+    _lastPartialText = "";
+    _lastStablePartialText = "";
+    _lastRawPartialText = "";
+    _lastRawStablePartialText = "";
+    if (ic != null)
+    {
+      try
+      {
+        if (!pending.trim().isEmpty())
+        {
+          String processed = VoicePunctuationHelper.applyVoiceCommands(ctx, pending.trim(), lang);
+          processed = VoicePunctuationHelper.applyNumberedDigits(processed);
+          ic.commitText(processed, 1);
+          if (_sessionCommittedText.length() > 0) _sessionCommittedText.append(" ");
+          _sessionCommittedText.append(processed);
+        }
+        else
+        {
+          ic.setComposingText("", 1);
+          ic.finishComposingText();
+        }
+      }
+      catch (Throwable ignored) {}
+    }
+    if (_speechRecognizer != null)
+    {
+      fastRestartListening();
+    }
+  }
+
+  private static boolean sameInput(Keyboard2 kb, long session, InputConnection ic)
+  {
+    return kb != null && session == kb.getInputSessionId() && ic == kb.getCurrentInputConnection();
+  }
+
+  private static void startCloud(final Context context, final Keyboard2 keyboard)
+  {
+    final Context appCtx = context.getApplicationContext();
+    if (keyboard.getCandidatesView() != null)
+    {
+      keyboard.getCandidatesView().onVoiceListeningStarted();
+      keyboard.getCandidatesView().onVoiceReadyForSpeech();
+    }
+    final CloudSpeechTranscriber[] self = new CloudSpeechTranscriber[1];
+    self[0] = new CloudSpeechTranscriber(appCtx, keyboard.getCurrentLanguageCode(),
+        new CloudSpeechTranscriber.Listener()
+    {
+      @Override public void onLevel(float level)
+      {
+        if (_cloud != self[0]) return;
+        if (level > 3.5f && _isListening) resetInactivityTimer();
+        if (level > 3.5f && _preview != null && !_preview.hasOutput() && ++_speechFramesNoPreview > 100)
+        {
+          // ~2 s of speech and the phone recognizer showed nothing: it cannot take piped
+          // audio, so switch the live preview to the cloud engine and unmute system beeps.
+          _preview.shutdown();
+          _preview = null;
+          unmuteBeeps();
+          self[0].setSink(null);
+          self[0].setPartialsEnabled(true);
+        }
+        if (_activeKeyboard != null && _activeKeyboard.getCandidatesView() != null)
+          _activeKeyboard.getCandidatesView().onVoiceRmsChanged(level);
+      }
+
+      @Override public void onText(String raw)
+      {
+        // Buffer the cloud transcript in memory — NEVER flash unpolished Whisper text onto the screen!
+        if (_cloud != self[0] || raw == null || raw.trim().isEmpty()) return;
+        _cloudFinalReceived = true;
+        if (_cloudRawBuffer.length() > 0) _cloudRawBuffer.append(" ");
+        _cloudRawBuffer.append(raw.trim());
+      }
+
+      @Override public void onPartial(String text)
+      {
+        if (_cloud != self[0] || !sameInput(_activeKeyboard, _activeInputSession, _activeInputConnection)) return;
+        if (text == null || _cloudFinalReceived) return;
+        if (_preview != null) return; // the instant phone preview is in charge
+        showLive(text);
+      }
+
+      @Override public void onPause()
+      {
+        // Final text is produced only when the mic is stopped; nothing to do on pauses.
+      }
+
+      @Override public void onError(String message)
+      {
+        if (_cloud != self[0]) return;
+        Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show();
+      }
+
+      @Override public void onDrained()
+      {
+        if (_cloud != self[0]) return;
+        finishCloudSession();
+      }
+    });
+    _cloud = self[0];
+    _unpolished.setLength(0);
+    _cloudRawBuffer.setLength(0);
+    _polishContext = "";
+    _textsWithoutPreview = 0;
+    _speechFramesNoPreview = 0;
+    _cloudFinalReceived = false;
+    _isFinalizingCloud = false;
+    _stopLockedAnchor = "";
+    _googlePreviewSnapshot = "";
+    _preview = null;
+    if (LivePreviewRecognizer.isSupported(appCtx))
+    {
+      final LivePreviewRecognizer[] pv = new LivePreviewRecognizer[1];
+      pv[0] = new LivePreviewRecognizer(appCtx, keyboard.getCurrentLanguageCode(),
+          new LivePreviewRecognizer.Listener()
+      {
+        @Override public void onPreview(String text)
+        {
+          if (_preview != pv[0] || _cloud != self[0]) return;
+          if (text != null && !text.trim().isEmpty()) _googlePreviewSnapshot = text.trim();
+          showLive(text);
+        }
+
+        @Override public void onUnsupported()
+        {
+          if (_preview != pv[0]) return;
+          _preview = null;
+          unmuteBeeps();
+          self[0].setSink(null);
+          self[0].setPartialsEnabled(true);
+        }
+      });
+      _preview = pv[0];
+      self[0].setPartialsEnabled(false);
+      self[0].setSink(new CloudSpeechTranscriber.PcmSink()
+      {
+        @Override public void onFrame(short[] f) { pv[0].offer(f); }
+      });
+      pv[0].start();
+    }
+    _cloud.start();
+  }
+
+  private static LivePreviewRecognizer _preview = null;
+  private static int _textsWithoutPreview = 0;
+  private static int _speechFramesNoPreview = 0;
+  private static boolean _cloudFinalReceived = false;
+  private static String _googlePreviewSnapshot = "";
+
+  /** Show not-yet-final words at the cursor as composing text ("" clears). */
+  private static void showLive(String text)
+  {
+    if (_activeKeyboard == null || !sameInput(_activeKeyboard, _activeInputSession, _activeInputConnection)) return;
+    String lang = _activeKeyboard.getCurrentLanguageCode();
+    String live = (text == null || text.isEmpty()) ? "" : VoicePunctuationHelper.applyVoiceCommands(_appContext, text, lang);
+    String nextLive = live == null ? "" : live;
+    // If resuming right after manual punctuation (e.g. '।' or ',') with no space after it, insert a single space once.
+    if (_lastRawPartialText.isEmpty() && !nextLive.isEmpty() && _activeInputConnection != null)
+    {
+      try
+      {
+        CharSequence prev = _activeInputConnection.getTextBeforeCursor(1, 0);
+        if (prev != null && prev.length() == 1 && !Character.isWhitespace(prev.charAt(0)))
+        {
+          _activeInputConnection.commitText(" ", 1);
+        }
+      }
+      catch (Throwable ignored) {}
+    }
+    _lastRawPartialText = nextLive;
+    _activeKeyboard.setVoiceComposingText(_lastRawPartialText);
+    if (!_lastRawPartialText.isEmpty())
+    {
+      if (_activeKeyboard.getCandidatesView() != null)
+        _activeKeyboard.getCandidatesView().onVoicePartialResult(_lastRawPartialText);
+      if (_isListening) resetInactivityTimer();
+    }
+  }
+
+  /**
+   * User stopped dictation: immediately lock the live preview as plain committed text once (so
+   * pressing Enter or editor selection changes can NEVER duplicate a hanging composing span),
+   * then polish and replace that locked anchor in place.
+   */
+  private static void stopCloud()
+  {
+    _isListening = false;
+    _isFinalizingCloud = true;
+    unmuteBeeps();
+    removeCallbacksFromMain(_inactivityRunnable);
+    if (_activeKeyboard != null && _activeKeyboard.getCandidatesView() != null)
+      _activeKeyboard.getCandidatesView().onVoiceProcessing("⏳ লেখা তৈরি হচ্ছে…");
+
+    _stopLockedAnchor = _lastRawPartialText.trim();
+    _lastRawPartialText = "";
+    if (_preview != null)
+    {
+      String stableGoogle = _preview.getStableTranscript();
+      if (!stableGoogle.isEmpty()) _googlePreviewSnapshot = stableGoogle;
+      _preview.shutdown();
+      _preview = null;
+    }
+
+    if (_activeInputConnection != null)
+    {
+      try
+      {
+        if (!_stopLockedAnchor.isEmpty())
+        {
+          _activeInputConnection.commitText(_stopLockedAnchor, 1);
+        }
+        else
+        {
+          _activeInputConnection.setComposingText("", 1);
+          _activeInputConnection.finishComposingText();
+        }
+      }
+      catch (Throwable ignored) {}
+    }
+
+    if (_cloud != null) _cloud.stop(); // onDrained -> finishCloudSession
+  }
+
+  private static void applyFinalVoiceText(Keyboard2 kb, InputConnection ic, String lockedAnchor, String finalText)
+  {
+    if (kb == null) return;
+    String clean = finalText == null ? "" : finalText.trim();
+    if (lockedAnchor != null && !lockedAnchor.isEmpty())
+    {
+      if (!clean.isEmpty())
+      {
+        kb.replaceVoiceAnchorText(lockedAnchor, clean);
+        if (kb.getCandidatesView() != null) kb.getCandidatesView().onVoiceResult(clean);
+      }
+    }
+    else if (!clean.isEmpty())
+    {
+      try
+      {
+        if (ic != null) ic.beginBatchEdit();
+        kb.commitVoiceSegment(clean);
+        if (kb.getCandidatesView() != null) kb.getCandidatesView().onVoiceResult(clean);
+      }
+      catch (Throwable ignored) {}
+      finally
+      {
+        if (ic != null) { try { ic.endBatchEdit(); } catch (Throwable ignored) {} }
+      }
+    }
+    kb.finishVoiceTyping();
+  }
+
+  private static void finishCloudSession()
+  {
+    final Keyboard2 kb = _activeKeyboard;
+    final Context ctx = _appContext;
+    final long sessionId = _activeInputSession;
+    final InputConnection ic = _activeInputConnection;
+    boolean same = sameInput(kb, sessionId, ic);
+    _sessionCommittedText.setLength(0);
+    _cloud = null;
+    if (_preview != null) { _preview.shutdown(); _preview = null; }
+
+    String rawFromCloud = _cloudRawBuffer.toString().trim();
+    _cloudRawBuffer.setLength(0);
+    String googleRef = _googlePreviewSnapshot;
+    _googlePreviewSnapshot = "";
+    final String lockedAnchor = _stopLockedAnchor;
+    _stopLockedAnchor = "";
+
+    if (!same || kb == null)
+    {
+      _isFinalizingCloud = false;
+      _lastRawPartialText = "";
+      _unpolished.setLength(0);
+      _polishContext = "";
+      _activeKeyboard = null;
+      _activeInputConnection = null;
+      _appContext = null;
+      if (kb != null && kb.getCandidatesView() != null) kb.getCandidatesView().onVoiceListeningStopped();
+      return;
+    }
+
+    final String lang = kb.getCurrentLanguageCode();
+    String[] pb = selectPrimaryAndBackup(lang, googleRef, rawFromCloud, lockedAnchor);
+    String baseText = pb[0];
+    String crossCheckRef = pb[1];
+
+    if (baseText.isEmpty())
+    {
+      _isFinalizingCloud = false;
+      _lastRawPartialText = "";
+      _activeKeyboard = null;
+      _activeInputConnection = null;
+      _appContext = null;
+      kb.finishVoiceTyping();
+      return;
+    }
+
+    String prepared = VoicePunctuationHelper.applyVoiceCommands(ctx, baseText, lang);
+    prepared = VoicePunctuationHelper.applyNumberedDigits(prepared);
+    final String fallbackCommit = VoicePunctuationHelper.isVoiceSpokenPunctuationEnabled(ctx)
+        ? VoicePunctuationHelper.applyInstantFormatting(prepared, lang)
+        : prepared;
+
+    final long finGen = ++_finalizingGeneration;
+    _finalizingIc = null; // composing span was already finalized cleanly in stopCloud()
+    boolean startedAi = (ctx != null) && VoicePunctuationHelper.polishBeforeCommit(
+        ctx, prepared, crossCheckRef, null, lang, new VoicePunctuationHelper.PolishCallback()
+    {
+      @Override public void onResult(String finalText, boolean polishedByAi)
+      {
+        if (finGen != _finalizingGeneration) return;
+        _isFinalizingCloud = false;
+        _lastRawPartialText = "";
+        if (!sameInput(kb, sessionId, ic))
+        {
+          if (!_isListening && _cloud == null && kb.getCandidatesView() != null)
+            kb.getCandidatesView().onVoiceListeningStopped();
+          return;
+        }
+        String toCommit = (polishedByAi && finalText != null && !finalText.trim().isEmpty())
+            ? finalText : fallbackCommit;
+        applyFinalVoiceText(kb, ic, lockedAnchor, toCommit);
+        if (polishedByAi && ctx != null)
+        {
+          try { Toast.makeText(ctx, "✨ লেখা গুছানো সম্পন্ন", Toast.LENGTH_SHORT).show(); }
+          catch (Throwable ignored) {}
+        }
+      }
+    });
+
+    if (startedAi)
+    {
+      if (kb.getCandidatesView() != null)
+        kb.getCandidatesView().onVoiceProcessing("✨ লেখা গুছানো হচ্ছে…");
+    }
+    else
+    {
+      _isFinalizingCloud = false;
+      _lastRawPartialText = "";
+      applyFinalVoiceText(kb, ic, lockedAnchor, fallbackCommit);
+    }
+
+    _unpolished.setLength(0);
+    _polishContext = "";
+    _activeKeyboard = null;
+    _activeInputConnection = null;
+    _appContext = null;
+  }
+
+  private static android.media.AudioManager _audioManager = null;
+  private static boolean _beepsMuted = false;
+  private static final int[] BEEP_STREAMS = {
+    android.media.AudioManager.STREAM_MUSIC,
+    android.media.AudioManager.STREAM_NOTIFICATION,
+    android.media.AudioManager.STREAM_SYSTEM
+  };
+
+  /** Silence the recognizer's start/stop "tung" sounds while dictating. */
+  private static void muteBeeps(Context context)
+  {
+    if (_beepsMuted || context == null) return;
+    try
+    {
+      _audioManager = (android.media.AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+      if (_audioManager == null) return;
+      for (int s : BEEP_STREAMS)
+      {
+        try { _audioManager.adjustStreamVolume(s, android.media.AudioManager.ADJUST_MUTE, 0); }
+        catch (Throwable ignored) {}
+      }
+      _beepsMuted = true;
+    }
+    catch (Throwable ignored) {}
+  }
+
+  private static void unmuteBeeps()
+  {
+    if (!_beepsMuted || _audioManager == null) return;
+    for (int s : BEEP_STREAMS)
+    {
+      try { _audioManager.adjustStreamVolume(s, android.media.AudioManager.ADJUST_UNMUTE, 0); }
+      catch (Throwable ignored) {}
+    }
+    _beepsMuted = false;
   }
 
   private static void destroyRecognizer()

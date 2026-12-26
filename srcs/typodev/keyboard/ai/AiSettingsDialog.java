@@ -178,12 +178,31 @@ public class AiSettingsDialog
 
     // Header
     TextView tvTitle = new TextView(context);
-    tvTitle.setText("⚙️ AI Provider & API Settings");
+    tvTitle.setText("🎙️ AI ও ভয়েস সেটিংস");
     tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
     tvTitle.setTypeface(null, Typeface.BOLD);
     tvTitle.setTextColor(palette.textPrimary);
-    tvTitle.setPadding(0, 0, 0, pad12);
+    tvTitle.setPadding(0, 0, 0, pad6);
     root.addView(tvTitle);
+    final TextView tvStatus = new TextView(context);
+    tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+    tvStatus.setTextColor(palette.textPrimary);
+    GradientDrawable statusBg = new GradientDrawable();
+    statusBg.setCornerRadius(12 * density);
+    statusBg.setColor((palette.accentColor & 0x00FFFFFF) | 0x22000000);
+    tvStatus.setBackground(statusBg);
+    tvStatus.setPadding(pad12, pad8, pad12, pad8);
+    LinearLayout.LayoutParams lpStatus = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lpStatus.setMargins(0, 0, 0, pad12);
+    tvStatus.setLayoutParams(lpStatus);
+    root.addView(tvStatus);
+    TextView tvStep = new TextView(context);
+    tvStep.setText("আপনার key কোন সার্ভিসের? (key পেস্ট করলেই নিজে থেকে চিনে নেবে)");
+    tvStep.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+    tvStep.setTextColor(palette.textSecondary);
+    tvStep.setPadding(0, 0, 0, pad6);
+    root.addView(tvStep);
     Button guideButton = new Button(context);
     guideButton.setText(R.string.ai_magic_guide_open);
     DialogTheme.styleSecondaryButton(guideButton, palette, density);
@@ -203,7 +222,7 @@ public class AiSettingsDialog
 
     // Provider Selector
     TextView tvProvLabel = new TextView(context);
-    tvProvLabel.setText("Active AI Provider:");
+    tvProvLabel.setText("কোন সার্ভিস ব্যবহার করবেন:");
     tvProvLabel.setTypeface(null, Typeface.BOLD);
     tvProvLabel.setTextColor(palette.textSecondary);
     tvProvLabel.setPadding(0, pad8, 0, (int)(4 * density));
@@ -213,12 +232,12 @@ public class AiSettingsDialog
     rgProvider.setOrientation(RadioGroup.HORIZONTAL);
 
     final RadioButton rbGemini = new RadioButton(context);
-    rbGemini.setText("Google Gemini");
+    rbGemini.setText("✨ Google Gemini");
     DialogTheme.styleRadioButton(rbGemini, palette);
     rgProvider.addView(rbGemini);
 
     final RadioButton rbOpenAi = new RadioButton(context);
-    rbOpenAi.setText("Groq / Grok / OpenAI / DeepSeek");
+    rbOpenAi.setText("🚀 Groq (সেরা, ফ্রি) / OpenAI / অন্যান্য");
     DialogTheme.styleRadioButton(rbOpenAi, palette);
     rgProvider.addView(rbOpenAi);
 
@@ -864,6 +883,114 @@ public class AiSettingsDialog
     };
     updateVisibility.run();
 
+    // ---- Friendly helpers: status card, smart paste, auto-detect, key links ----
+    final Runnable refreshStatus = new Runnable()
+    {
+      @Override public void run()
+      {
+        String g = OpenAiCompatibleProvider.cleanApiKey(etGeminiKey.getText().toString());
+        String o = OpenAiCompatibleProvider.cleanApiKey(etOpenAiKey.getText().toString());
+        String k = !o.isEmpty() ? o : g;
+        String msg;
+        if (k.isEmpty())
+          msg = "⚠️ এখনো কোনো key দেওয়া হয়নি।\nভয়েস টাইপিং সাধারণ মোডে চলবে। সেরা ফলের জন্য নিচে key দিন।";
+        else if (k.startsWith("gsk_"))
+          msg = "✅ Groq key চিনেছি।\n🎙️ লাইভ ভয়েস + দ্রুত AI সংশোধন চালু হবে।";
+        else if (k.startsWith("sk-or-"))
+          msg = "⚠️ OpenRouter key।\nAI সংশোধন চলবে, কিন্তু ক্লাউড ভয়েসের জন্য Groq/OpenAI/Gemini key লাগবে।";
+        else if (k.startsWith("sk-"))
+          msg = "✅ OpenAI key চিনেছি।\n🎙️ লাইভ ভয়েস + AI সংশোধন চালু হবে।";
+        else if (k.startsWith("xai-"))
+          msg = "⚠️ Grok key।\nAI সংশোধন চলবে, কিন্তু ক্লাউড ভয়েসের জন্য Groq/OpenAI/Gemini key লাগবে।";
+        else if (k.startsWith("AIza"))
+          msg = "✅ Gemini key চিনেছি।\n🎙️ ভয়েস ও AI সংশোধন চালু হবে (লাইভ লেখা Groq-এর চেয়ে একটু ধীর)।";
+        else
+          msg = "❔ key-টা চিনতে পারিনি। পুরো key কপি করেছেন তো?";
+        tvStatus.setText(msg);
+      }
+    };
+    final android.text.TextWatcher detector = new android.text.TextWatcher()
+    {
+      @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+      @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+      @Override public void afterTextChanged(android.text.Editable e)
+      {
+        String k = OpenAiCompatibleProvider.cleanApiKey(e.toString());
+        if (AiProvider.Manager.isGeminiKey(k) && !rbGemini.isChecked()) rbGemini.setChecked(true);
+        else if (AiProvider.Manager.isOpenAiCompatibleKey(k) && !rbOpenAi.isChecked()) rbOpenAi.setChecked(true);
+        refreshStatus.run();
+      }
+    };
+    etGeminiKey.addTextChangedListener(detector);
+    etOpenAiKey.addTextChangedListener(detector);
+    rgProvider.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener()
+    {
+      @Override public void onCheckedChanged(RadioGroup group, int checkedId)
+      {
+        boolean isOpenAi = rbOpenAi.isChecked();
+        llOpenAi.setVisibility(isOpenAi ? View.VISIBLE : View.GONE);
+        llGemini.setVisibility(isOpenAi ? View.GONE : View.VISIBLE);
+        refreshStatus.run();
+      }
+    });
+    refreshStatus.run();
+
+    LinearLayout quickRow = new LinearLayout(context);
+    quickRow.setOrientation(LinearLayout.VERTICAL);
+    Button btnSmartPaste = new Button(context);
+    btnSmartPaste.setText("📋 কপি করা key এক ট্যাপে বসান");
+    DialogTheme.styleSecondaryButton(btnSmartPaste, palette, density);
+    btnSmartPaste.setOnClickListener(new View.OnClickListener()
+    {
+      @Override public void onClick(View v)
+      {
+        String clip = OpenAiCompatibleProvider.cleanApiKey(getClipboardText(context));
+        if (clip.isEmpty())
+        {
+          Toast.makeText(context, "⚠️ ক্লিপবোর্ড খালি। আগে key কপি করুন।", Toast.LENGTH_SHORT).show();
+          return;
+        }
+        EditText target = AiProvider.Manager.isGeminiKey(clip) ? etGeminiKey : etOpenAiKey;
+        if (AiProvider.Manager.isGeminiKey(clip)) rbGemini.setChecked(true); else rbOpenAi.setChecked(true);
+        target.setText(clip);
+        target.setSelection(clip.length());
+        Toast.makeText(context, "✅ key বসানো হয়েছে। এবার নিচে সংরক্ষণ চাপুন।", Toast.LENGTH_SHORT).show();
+      }
+    });
+    quickRow.addView(btnSmartPaste);
+    LinearLayout linkRow = new LinearLayout(context);
+    linkRow.setOrientation(LinearLayout.HORIZONTAL);
+    String[][] links = {
+      { "🚀 Groq key নিন (ফ্রি)", "https://console.groq.com/keys" },
+      { "✨ Gemini key নিন", "https://aistudio.google.com/app/apikey" }
+    };
+    for (final String[] l : links)
+    {
+      Button b = new Button(context);
+      b.setText(l[0]);
+      b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+      DialogTheme.styleSecondaryButton(b, palette, density);
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+      lp.setMargins(0, pad6, pad6, 0);
+      b.setLayoutParams(lp);
+      b.setOnClickListener(new View.OnClickListener()
+      {
+        @Override public void onClick(View v)
+        {
+          try
+          {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(l[1]));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+          }
+          catch (Throwable ignored) {}
+        }
+      });
+      linkRow.addView(b);
+    }
+    quickRow.addView(linkRow);
+    root.addView(quickRow, root.indexOfChild(rgProvider) + 1);
+
     rgProvider.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener()
     {
       @Override
@@ -891,17 +1018,32 @@ public class AiSettingsDialog
 
     // Voice Auto-Punctuation Preference Switch / Checkbox
     TextView tvVoicePunctLabel = new TextView(context);
-    tvVoicePunctLabel.setText("Voice Auto-Punctuation (ভয়েস পাংচুয়েশন):");
+    tvVoicePunctLabel.setText("🎙️ ভয়েস টাইপিং:");
     tvVoicePunctLabel.setTypeface(null, Typeface.BOLD);
     tvVoicePunctLabel.setTextColor(palette.textSecondary);
     tvVoicePunctLabel.setPadding(0, pad12, 0, (int)(4 * density));
     root.addView(tvVoicePunctLabel);
 
     final android.widget.CheckBox cbVoicePunctuation = new android.widget.CheckBox(context);
-    cbVoicePunctuation.setText("AI punctuation throughout your speech (। , ? !), preserving spoken words");
+    cbVoicePunctuation.setText("কথা বলার পর AI নিজে থেকে ভুল ঠিক করবে ও যতিচিহ্ন বসাবে");
     cbVoicePunctuation.setChecked(typodev.keyboard.voice.VoicePunctuationHelper.isVoiceAiPunctuationEnabled(context));
     DialogTheme.styleCheckBox(cbVoicePunctuation, palette);
     root.addView(cbVoicePunctuation);
+
+    TextView tvVocab = new TextView(context);
+    tvVocab.setText("📝 আপনার বিশেষ নাম/শব্দ (কমা দিয়ে আলাদা করুন) — ভয়েস টাইপিং এগুলো হুবহু এই বানানে লিখবে:");
+    tvVocab.setTextColor(palette.textSecondary);
+    tvVocab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+    tvVocab.setPadding(0, pad12, 0, (int)(4 * density));
+    root.addView(tvVocab);
+    final EditText etVocab = new EditText(context);
+    etVocab.setHint("যেমন: হলিধানী, সাত খোলা, TechHat");
+    etVocab.setText(typodev.keyboard.voice.VoicePunctuationHelper.getVoiceVocabulary(context));
+    etVocab.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    DialogTheme.styleEditText(etVocab, palette, density);
+    etVocab.setOnFocusChangeListener(focusListener);
+    etVocab.setOnClickListener(clickListener);
+    root.addView(etVocab);
 
     // Open In Full System Settings Button
     Button btnOpenFullSettings = new Button(context);
@@ -915,8 +1057,8 @@ public class AiSettingsDialog
 
     final AlertDialog dialog = new AlertDialog.Builder(context)
         .setView(scrollView)
-        .setPositiveButton("Save Settings", null)
-        .setNegativeButton("Cancel", null)
+        .setPositiveButton("✅ সংরক্ষণ করুন", null)
+        .setNegativeButton("বাতিল", null)
         .create();
 
     dialog.setCanceledOnTouchOutside(false);
@@ -1017,8 +1159,9 @@ public class AiSettingsDialog
 
               // Save Voice Auto-Punctuation preference
               typodev.keyboard.voice.VoicePunctuationHelper.setVoiceAiPunctuationEnabled(context, cbVoicePunctuation.isChecked());
+              typodev.keyboard.voice.VoicePunctuationHelper.setVoiceVocabulary(context, etVocab.getText().toString());
 
-              Toast.makeText(context, "✅ AI settings saved successfully", Toast.LENGTH_SHORT).show();
+              Toast.makeText(context, "✅ সেটিংস সংরক্ষণ হয়েছে", Toast.LENGTH_SHORT).show();
               dialog.dismiss();
               if (listener != null) listener.onSaved();
             }

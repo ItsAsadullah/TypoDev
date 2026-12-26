@@ -644,7 +644,17 @@ public class OpenAiCompatibleProvider implements AiProvider
   @Override
   public void generate(final Context context, final String systemPrompt, final String userText, final Callback callback)
   {
-    generateWithOptions(context, systemPrompt, userText, null, null, 2048, callback);
+    generateWithOptions(context, systemPrompt, userText, null, null, 2048, -1f, callback);
+  }
+
+  public void generateWithTemperature(
+      final Context context,
+      final String systemPrompt,
+      final String userText,
+      final float temperatureOverride,
+      final Callback callback)
+  {
+    generateWithOptions(context, systemPrompt, userText, null, null, 2048, temperatureOverride, callback);
   }
 
   public void generateWithOptions(
@@ -656,6 +666,19 @@ public class OpenAiCompatibleProvider implements AiProvider
       final int maxOutputTokens,
       final Callback callback)
   {
+    generateWithOptions(context, systemPrompt, userText, imageBytes, mimeType, maxOutputTokens, -1f, callback);
+  }
+
+  public void generateWithOptions(
+      final Context context,
+      final String systemPrompt,
+      final String userText,
+      final byte[] imageBytes,
+      final String mimeType,
+      final int maxOutputTokens,
+      final float temperatureOverride,
+      final Callback callback)
+  {
     final String apiKey = getApiKey(context);
     if (apiKey.isEmpty())
     {
@@ -665,7 +688,8 @@ public class OpenAiCompatibleProvider implements AiProvider
 
     final String baseUrl = getBaseUrl(context);
     final String configuredModel = getModel(context);
-    final float temp = Manager.getTemperature(context);
+    final float temp = (temperatureOverride >= 0f && temperatureOverride <= 2f)
+        ? temperatureOverride : Manager.getTemperature(context);
 
     _executor.execute(new Runnable()
     {
@@ -769,9 +793,15 @@ public class OpenAiCompatibleProvider implements AiProvider
             JSONObject root = new JSONObject();
             root.put("model", model);
             root.put("temperature", Math.round(temp * 100.0) / 100.0);
+            boolean isGroqReasoning = isGroq && model.toLowerCase(Locale.ROOT).contains("gpt-oss");
+            if (isGroqReasoning && temperatureOverride >= 0f)
+            {
+              // Fast low-effort reasoning for voice dictation polishing so content is never truncated.
+              root.put("reasoning_effort", "low");
+            }
             if (maxOutputTokens > 0)
             {
-              int safeMaxTokens = isGroq ? Math.min(maxOutputTokens, 4096) : maxOutputTokens;
+              int safeMaxTokens = isGroq ? Math.min(isGroqReasoning ? Math.max(maxOutputTokens, 4096) : maxOutputTokens, 4096) : maxOutputTokens;
               root.put("max_tokens", safeMaxTokens);
             }
 

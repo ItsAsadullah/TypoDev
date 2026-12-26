@@ -558,7 +558,7 @@ public class Keyboard2 extends InputMethodService
         }
       }
       if (_candidates_view != null && _candidates_view.isVoiceTypingActive()
-          && !typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+          && !typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
       {
         _candidates_view.onVoiceListeningStopped();
       }
@@ -2400,7 +2400,7 @@ public class Keyboard2 extends InputMethodService
         return;
       }
       if (_candidates_view != null && _candidates_view.isVoiceTypingActive()
-          && !typodev.keyboard.voice.OfflineVoiceTypingService.isListening())
+          && !typodev.keyboard.voice.OfflineVoiceTypingService.isBusy())
       {
         _candidates_view.onVoiceListeningStopped();
       }
@@ -2645,7 +2645,7 @@ public class Keyboard2 extends InputMethodService
     if (_candidates_view != null && oldSelStart >= 0 && oldSelEnd >= 0
         && (oldSelStart != newSelStart || oldSelEnd != newSelEnd))
       _candidates_view.dismissClipboardPreview();
-    if (!_isTranslateMode && !typodev.keyboard.voice.OfflineVoiceTypingService.isListening()
+    if (!_isTranslateMode && !typodev.keyboard.voice.OfflineVoiceTypingService.isBusy()
         && _keyeventhandler != null)
     {
       _keyeventhandler.selection_updated(oldSelStart, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
@@ -3226,6 +3226,73 @@ public class Keyboard2 extends InputMethodService
     {
       _candidates_view.onVoiceListeningStopped();
     }
+  }
+
+  /**
+   * Replaces a locked live-preview anchor in place before the cursor (even if the user already
+   * pressed Enter, Dari, or Comma after it), preventing duplicate text and double punctuation.
+   */
+  public boolean replaceVoiceAnchorText(String oldAnchor, String newText)
+  {
+    if (oldAnchor == null || newText == null || oldAnchor.trim().isEmpty()) return false;
+    android.view.inputmethod.InputConnection ic = getCurrentInputConnection();
+    if (ic == null) return false;
+    try
+    {
+      ic.beginBatchEdit();
+      CharSequence selected = ic.getSelectedText(0);
+      if (selected != null && selected.length() > 0) return false;
+      String old = oldAnchor.trim();
+      CharSequence before = ic.getTextBeforeCursor(old.length() + 800, 0);
+      if (before == null) return false;
+      String b = before.toString();
+      int idx = b.lastIndexOf(old);
+      if (idx < 0) return false;
+      String tail = b.substring(idx + old.length());
+      String cleanNew = newText.trim();
+      if (!tail.isEmpty())
+      {
+        char nextChar = tail.charAt(0);
+        if (nextChar == '।' || nextChar == '.' || nextChar == ',' || nextChar == '?'
+            || nextChar == '!' || nextChar == ';' || nextChar == ':')
+        {
+          cleanNew = cleanNew.replaceAll("[।.,?!;:]+$", "").trim();
+        }
+      }
+      else
+      {
+        tail = " ";
+      }
+      if (!ic.deleteSurroundingText(b.length() - idx, 0)) return false;
+      return ic.commitText(cleanNew + tail, 1);
+    }
+    catch (Throwable ignored) { return false; }
+    finally { try { ic.endBatchEdit(); } catch (Throwable ignored) {} }
+  }
+
+  /** Replace oldText wherever it sits in the text before the cursor, keeping anything typed after it. */
+  public boolean replaceVoiceTextAnywhere(String oldText, String newText)
+  {
+    if (oldText == null || newText == null || oldText.trim().isEmpty()) return false;
+    android.view.inputmethod.InputConnection ic = getCurrentInputConnection();
+    if (ic == null) return false;
+    try
+    {
+      ic.beginBatchEdit();
+      CharSequence selected = ic.getSelectedText(0);
+      if (selected != null && selected.length() > 0) return false;
+      String old = oldText.trim();
+      CharSequence before = ic.getTextBeforeCursor(old.length() + 600, 0);
+      if (before == null) return false;
+      String b = before.toString();
+      int idx = b.lastIndexOf(old);
+      if (idx < 0) return false;
+      String tail = b.substring(idx + old.length());
+      if (!ic.deleteSurroundingText(b.length() - idx, 0)) return false;
+      return ic.commitText(newText.trim() + tail, 1);
+    }
+    catch (Throwable ignored) { return false; }
+    finally { try { ic.endBatchEdit(); } catch (Throwable ignored) {} }
   }
 
   public boolean replaceVoiceSessionText(String oldText, String newText)
